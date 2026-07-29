@@ -77,6 +77,13 @@ export default function TradingDashboard() {
             }
           }
         }
+        else {
+          // If a Firebase user exists but the application profile hasn't been created yet,
+          // treat the session as authenticated so the dashboard can render and then
+          // refresh the profile in the background.
+          setIsAuthenticated(true)
+          setUserName(user.displayName || user.email || "")
+        }
       } else {
         router.push("/auth/login")
       }
