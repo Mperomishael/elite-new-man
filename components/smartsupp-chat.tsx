@@ -10,7 +10,7 @@ import { isAdminEmail } from "@/lib/admin-emails"
 
 // Smartsupp chat keys are public (they are meant to be embedded in the page).
 // Override on Vercel with NEXT_PUBLIC_SMARTSUPP_KEY if you ever rotate it.
-const SMARTSUPP_KEY = process.env.NEXT_PUBLIC_SMARTSUPP_KEY || "7b4841efa688aedfe6f7e1fa634e5dac501b905b"
+const SMARTSUPP_KEY = process.env.NEXT_PUBLIC_SMARTSUPP_KEY || "4bb42d1097200e247ff69b753424dcd9b8c47b5e"
 
 type Identity = { name?: string; email?: string; username?: string; country?: string; uid?: string }
 
