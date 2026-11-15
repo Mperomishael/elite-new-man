@@ -55,14 +55,122 @@ export interface UserProfile {
   onboardingCompleted: boolean
 }
 
+/** The fields a person fills in when registering. */
+export type NewProfileInput = Pick<
+  UserProfile,
+  "firstName" | "lastName" | "username" | "email" | "phone" | "currency" | "country"
+> & { address?: string }
+
+// -------------------------
+// RELIABILITY HELPERS
+// (long-distance / weak / filtered networks)
+// -------------------------
+
+const PENDING_PROFILE_KEY = "ebm-pending-profile"
+
+/** True for errors caused by the connection (not by wrong input / permissions). */
+export function isConnectionError(error: any): boolean {
+  const code = String(error?.code || "")
+  const msg = String(error?.message || "").toLowerCase()
+  return (
+    code === "auth/network-request-failed" ||
+    code === "auth/timeout" ||
+    code === "auth/internal-error" ||
+    code === "unavailable" ||
+    code === "firestore/unavailable" ||
+    code === "deadline-exceeded" ||
+    code === "firestore/deadline-exceeded" ||
+    code === "cancelled" ||
+    msg.includes("client is offline") ||
+    msg.includes("network") ||
+    msg.includes("failed to fetch")
+  )
+}
+
+/** Retries an operation a few times, but only when the failure is a connection problem. */
+async function withRetry<T>(fn: () => Promise<T>, attempts = 3, baseDelayMs = 900): Promise<T> {
+  let lastError: any
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn()
+    } catch (error: any) {
+      lastError = error
+      if (!isConnectionError(error) || i === attempts - 1) throw error
+      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (i + 1)))
+    }
+  }
+  throw lastError
+}
+
+/** Turns Firebase error codes into messages a normal person can act on. */
+export function getFriendlyAuthError(error: any, fallback = "Something went wrong. Please try again."): string {
+  const code = String(error?.code || "")
+
+  if (isConnectionError(error)) {
+    return "We couldn't reach the server. Please check your internet connection and try again. If you are using a VPN or a restricted Wi-Fi, switch to mobile data or another network."
+  }
+
+  switch (code) {
+    case "auth/invalid-credential":
+    case "auth/invalid-login-credentials":
+    case "auth/user-not-found":
+    case "auth/wrong-password":
+      return "Incorrect email or password. Please check them and try again."
+    case "auth/invalid-email":
+      return "Invalid email address."
+    case "auth/user-disabled":
+      return "This account has been disabled. Please contact support."
+    case "auth/too-many-requests":
+      return "Too many attempts. Please wait a few minutes, or use 'Forgot password' to reset it."
+    case "auth/email-already-in-use":
+      return "This email is already registered. Please sign in."
+    case "auth/weak-password":
+      return "Password too weak. Use at least 6 characters."
+    case "auth/operation-not-allowed":
+      return "Email sign-in is currently unavailable. Please contact support."
+    case "auth/requires-recent-login":
+      return "Please sign in again and retry."
+    case "permission-denied":
+    case "firestore/permission-denied":
+      return "Database permission error. Please contact support."
+    default:
+      return fallback
+  }
+}
+
+function savePendingProfile(input: NewProfileInput) {
+  try {
+    localStorage.setItem(PENDING_PROFILE_KEY, JSON.stringify({ ...input, email: input.email.toLowerCase() }))
+  } catch {
+    /* storage unavailable (private mode / in-app browser) - safe to ignore */
+  }
+}
+
+function readPendingProfile(email?: string | null): Partial<NewProfileInput> | null {
+  try {
+    const raw = localStorage.getItem(PENDING_PROFILE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (email && parsed?.email && String(parsed.email).toLowerCase() !== email.toLowerCase()) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function clearPendingProfile() {
+  try {
+    localStorage.removeItem(PENDING_PROFILE_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
 // -------------------------
 // USER PROFILE
 // -------------------------
 
-export async function createUserProfile(
-  user: User,
-  profileData: Omit<UserProfile, "uid" | "createdAt" | "profitBalance" | "kycDocuments" | "kycStatus" | "displayName">
-) {
+export async function createUserProfile(user: User, profileData: NewProfileInput) {
   // Regular users always start with 0 balance
   const userProfile: UserProfile = {
     uid: user.uid,
@@ -72,17 +180,49 @@ export async function createUserProfile(
     kycDocuments: [],
     kycStatus: "not-started",
     createdAt: Timestamp.now(),
-    displayName: `${profileData.firstName} ${profileData.lastName}`,
+    displayName: `${profileData.firstName} ${profileData.lastName}`.trim(),
     onboardingCompleted: false,
   }
 
-  await setDoc(doc(db, "users", user.uid), userProfile)
+  await withRetry(() => setDoc(doc(db, "users", user.uid), userProfile))
   return userProfile
 }
 
+/**
+ * Reads a profile. Returns null ONLY when the document truly does not exist.
+ * Connection problems are retried and then thrown, so callers can tell
+ * "no profile" apart from "couldn't reach the server".
+ */
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
-  const snap = await getDoc(doc(db, "users", uid))
+  const snap = await withRetry(() => getDoc(doc(db, "users", uid)))
   return snap.exists() ? (snap.data() as UserProfile) : null
+}
+
+/**
+ * Returns the user's profile, creating it if the account exists in Firebase Auth but its profile
+ * was never written (this happens when a sign-up is interrupted by a bad connection).
+ * It never overwrites an existing profile: it only creates one after a successful read that
+ * confirmed the document does not exist.
+ */
+export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  const existing = await getUserProfile(user.uid)
+  if (existing) return existing
+
+  const pending = readPendingProfile(user.email)
+  const nameParts = (user.displayName || "").trim().split(/\s+/).filter(Boolean)
+  const emailName = user.email?.split("@")[0] || ""
+
+  const created = await createUserProfile(user, {
+    firstName: pending?.firstName ?? nameParts[0] ?? emailName ?? "User",
+    lastName: pending?.lastName ?? nameParts.slice(1).join(" "),
+    username: pending?.username ?? (emailName || user.uid.slice(0, 8)),
+    email: user.email || pending?.email || "",
+    phone: pending?.phone ?? user.phoneNumber ?? "",
+    currency: pending?.currency ?? "USD - US Dollar",
+    country: pending?.country ?? "",
+  })
+  clearPendingProfile()
+  return created
 }
 
 // -------------------------
@@ -92,51 +232,76 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
 export async function signUpWithEmail(
   email: string,
   password: string,
-  profileData: Omit<UserProfile, "uid" | "email" | "balance" | "createdAt" | "profitBalance" | "kycDocuments" | "kycStatus" | "displayName">
+  profileData: Omit<NewProfileInput, "email">,
 ) {
+  const cleanEmail = email.trim().toLowerCase()
+
   try {
-    console.log("[auth] Creating Firebase Auth user:", email)
-    const cred = await createUserWithEmailAndPassword(auth, email, password)
-    const user = cred.user
-    console.log("[auth] Firebase Auth user created:", user.uid)
+    let user: User
 
-    await updateProfile(user, { displayName: `${profileData.firstName} ${profileData.lastName}` })
-    console.log("[auth] Profile updated, writing Firestore user doc...")
+    try {
+      const cred = await withRetry(() => createUserWithEmailAndPassword(auth, cleanEmail, password))
+      user = cred.user
+    } catch (error: any) {
+      if (error?.code !== "auth/email-already-in-use") throw error
 
-    const userProfile = await createUserProfile(user, { ...profileData, email })
-    console.log("[auth] Firestore user doc written successfully:", userProfile.uid)
+      // The email exists. If an earlier attempt created the login but the profile write failed
+      // (weak connection), finish the job. If it is a complete account, tell them to sign in.
+      let existingUser: User
+      try {
+        existingUser = (await withRetry(() => signInWithEmailAndPassword(auth, cleanEmail, password))).user
+      } catch {
+        throw error // different password -> genuinely someone else's account
+      }
+      const existingProfile = await getUserProfile(existingUser.uid)
+      if (existingProfile) {
+        await signOut(auth).catch(() => {})
+        return { success: false, error: "This email is already registered. Please sign in." }
+      }
+      user = existingUser
+    }
 
+    // Display name is cosmetic - never let it fail the sign-up.
+    updateProfile(user, { displayName: `${profileData.firstName} ${profileData.lastName}`.trim() }).catch(() => {})
+
+    // Keep the form data until the profile is safely stored, so it can be recovered at next login.
+    const input: NewProfileInput = { ...profileData, email: cleanEmail }
+    savePendingProfile(input)
+
+    let userProfile: UserProfile
+    try {
+      userProfile = await createUserProfile(user, input)
+    } catch (profileError: any) {
+      console.error("[auth] Profile write failed after account creation:", profileError?.code, profileError?.message)
+      return {
+        success: false,
+        error: isConnectionError(profileError)
+          ? "Your account was created but the connection dropped before setup finished. Please log in with your email and password to complete it."
+          : getFriendlyAuthError(profileError, "Account created but profile setup failed. Please log in to complete it."),
+      }
+    }
+
+    clearPendingProfile()
     return { success: true, user, userProfile }
   } catch (error: any) {
-    console.error("[auth] Sign up error code:", error.code)
-    console.error("[auth] Sign up error message:", error.message)
-
-    let friendlyError = error.message
-    if (error.code === "auth/email-already-in-use") friendlyError = "This email is already registered. Please sign in."
-    else if (error.code === "auth/weak-password") friendlyError = "Password too weak. Use at least 6 characters."
-    else if (error.code === "auth/invalid-email") friendlyError = "Invalid email address."
-    else if (error.code === "auth/network-request-failed") friendlyError = "Network error. Check your connection."
-    else if (error.code === "permission-denied") friendlyError = "Database permission error. Contact support."
-
-    return { success: false, error: friendlyError }
+    console.error("[auth] Sign up error code:", error?.code)
+    console.error("[auth] Sign up error message:", error?.message)
+    return { success: false, error: getFriendlyAuthError(error, error?.message || "Sign up failed") }
   }
 }
 
 export async function signInWithEmail(email: string, password: string) {
   try {
-    const cred = await signInWithEmailAndPassword(auth, email, password)
+    const cred = await withRetry(() => signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password))
     const user = cred.user
-    const profile = await getUserProfile(user.uid)
-    if (!profile) return { success: false, error: "User profile not found" }
+
+    // Creates the profile if a previous sign-up was interrupted; never overwrites an existing one.
+    const profile = await ensureUserProfile(user)
 
     return { success: true, user, userProfile: profile }
   } catch (error: any) {
-    let errorMessage = "Invalid email or password"
-    if (error.code === "auth/user-not-found") errorMessage = "No account found with this email"
-    else if (error.code === "auth/wrong-password") errorMessage = "Incorrect password"
-    else if (error.code === "auth/too-many-requests") errorMessage = "Too many failed attempts. Try later"
-
-    return { success: false, error: errorMessage }
+    console.error("[auth] Sign in error:", error?.code, error?.message)
+    return { success: false, error: getFriendlyAuthError(error, "Login failed. Please try again.") }
   }
 }
 
@@ -292,7 +457,7 @@ export interface Activity {
 }
 
 // Log user activity
-export async function logUserActivity(uid: string, activity: Omit<Activity, "id" | "userId" | "timestamp">) {
+export async function logUserActivity(uid: string, activity: Omit<Activity, "id" | "userId" | "timestamp" | "username">) {
   try {
     const profile = await getUserProfile(uid)
     if (!profile) return { success: false, error: "User not found" }

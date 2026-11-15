@@ -8,6 +8,7 @@ import {
   type BankDetails,
 } from "@/lib/admin-service"
 import { Button } from "@/components/ui/button"
+import { countriesWith } from "@/lib/countries"
 
 interface WalletSettingsProps {
   adminId: string
@@ -277,13 +278,11 @@ export function WalletSettings({ adminId }: WalletSettingsProps) {
                 onChange={(e) => setBankDetails({ ...bankDetails, country: e.target.value })}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
               >
-                <option value="United States">United States</option>
-                <option value="Canada">Canada</option>
-                <option value="United Kingdom">United Kingdom</option>
-                <option value="Kenya">Kenya</option>
-                <option value="South Africa">South Africa</option>
-                <option value="India">India</option>
-                <option value="UAE">United Arab Emirates</option>
+                {countriesWith(bankDetails.country).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
                 <option value="Other">Other</option>
               </select>
             </div>

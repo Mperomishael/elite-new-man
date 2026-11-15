@@ -23,7 +23,15 @@ import { PageLoader } from "@/components/page-loader"
 import { onAuthStateChanged } from "firebase/auth"
 import { auth } from "@/lib/firebase"
 import { useRouter } from "next/navigation"
-import { getUserProfile, signOutUser, logUserActivity, type UserProfile } from "@/lib/auth-service"
+import {
+  getUserProfile,
+  ensureUserProfile,
+  getFriendlyAuthError,
+  signOutUser,
+  logUserActivity,
+  type UserProfile,
+} from "@/lib/auth-service"
+import { isAdminByEmail } from "@/lib/admin-service"
 
 export default function TradingDashboard() {
   const router = useRouter()
@@ -50,10 +58,29 @@ export default function TradingDashboard() {
   const [userName, setUserName] = useState("")
   const [showOnboarding, setShowOnboarding] = useState(false)
 
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [retryKey, setRetryKey] = useState(0)
+
   useEffect(() => {
+    let cancelled = false
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        const profile = await getUserProfile(user.uid)
+      if (!user) {
+        setIsLoading(false)
+        router.push("/auth/login")
+        return
+      }
+
+      setLoadError(null)
+      setIsLoading(true)
+
+      try {
+        // Admins signing in with Google don't need a trader profile; everyone else gets theirs
+        // created automatically if an interrupted sign-up left the account without one.
+        const isAdmin = await isAdminByEmail(user.email || "")
+        const profile = isAdmin ? await getUserProfile(user.uid) : await ensureUserProfile(user)
+        if (cancelled) return
+
         if (profile) {
           setUserProfile(profile)
           setUserName(`${profile.firstName} ${profile.lastName}`)
@@ -64,34 +91,36 @@ export default function TradingDashboard() {
             setShowOnboarding(true)
           }
 
-          // Log login activity (once per session)
+          // Log login activity (once per session) - never block the dashboard on this
           if (!sessionStorage.getItem(`login-logged-${user.uid}`)) {
-            try {
-              await logUserActivity(user.uid, {
-                type: "login",
-                description: `${profile.displayName || profile.firstName + " " + profile.lastName} logged in`,
-              })
-              sessionStorage.setItem(`login-logged-${user.uid}`, "1")
-            } catch (error) {
-              console.error("[v0] Failed to log login activity:", error)
-            }
+            logUserActivity(user.uid, {
+              type: "login",
+              description: `${profile.displayName || profile.firstName + " " + profile.lastName} logged in`,
+            })
+              .then(() => sessionStorage.setItem(`login-logged-${user.uid}`, "1"))
+              .catch((error) => console.error("[v0] Failed to log login activity:", error))
           }
-        }
-        else {
-          // If a Firebase user exists but the application profile hasn't been created yet,
-          // treat the session as authenticated so the dashboard can render and then
-          // refresh the profile in the background.
+        } else {
+          // Signed-in account without a trader profile (e.g. admin) - let the dashboard render.
           setIsAuthenticated(true)
           setUserName(user.displayName || user.email || "")
         }
-      } else {
-        router.push("/auth/login")
+      } catch (error) {
+        // Connection problem: show a retry screen instead of spinning forever.
+        console.error("[dashboard] Failed to load account:", error)
+        if (!cancelled) {
+          setLoadError(getFriendlyAuthError(error, "We couldn't load your account. Please try again."))
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false)
       }
-      setIsLoading(false)
     })
 
-    return () => unsubscribe()
-  }, [router])
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [router, retryKey])
 
   const handleLogin = async (profile: UserProfile) => {
     setUserProfile(profile)
@@ -207,6 +236,34 @@ export default function TradingDashboard() {
             ))}
           </div>
           <p className="text-neutral-400 text-sm tracking-widest uppercase animate-pulse">Loading…</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-black flex items-center justify-center p-6">
+        <div className="max-w-sm w-full text-center bg-neutral-900 border border-neutral-800 rounded-2xl p-8 space-y-5">
+          <p className="text-white font-semibold text-lg">Connection problem</p>
+          <p className="text-neutral-400 text-sm leading-relaxed">{loadError}</p>
+          <div className="flex flex-col gap-3">
+            <button
+              onClick={() => setRetryKey((k) => k + 1)}
+              className="w-full h-11 rounded-lg bg-lime-400 hover:bg-lime-500 text-black font-semibold"
+            >
+              Try again
+            </button>
+            <button
+              onClick={async () => {
+                await signOutUser()
+                router.push("/auth/login")
+              }}
+              className="w-full h-11 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white"
+            >
+              Back to login
+            </button>
+          </div>
         </div>
       </div>
     )

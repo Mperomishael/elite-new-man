@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { User, Mail, Phone, MapPin, Lock, Bell, Shield, Eye, EyeOff, Wallet, Check, AlertCircle } from "lucide-react"
 import { updateUserProfile } from "@/lib/auth-service"
+import { countriesWith } from "@/lib/countries"
 import type { UserProfile } from "@/lib/auth-service"
 
 interface SettingsViewProps {
@@ -265,13 +266,18 @@ export function SettingsView({ userName, userProfile }: SettingsViewProps) {
                 <MapPin className="w-4 h-4" />
                 Country
               </label>
-              <input
-                type="text"
+              <select
                 value={formData.country}
                 onChange={(e) => handleInputChange("country", e.target.value)}
                 className="w-full bg-black border border-neutral-700 rounded-lg px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-lime-400"
-                placeholder="Your country"
-              />
+              >
+                <option value="">Select your country</option>
+                {countriesWith(formData.country).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>

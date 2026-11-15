@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Eye, EyeOff, Mail, DollarSign, Send, MessageCircle, Loader2, CheckCircle, AlertCircle } from "lucide-react"
 import { signUpWithEmail, signInWithEmail } from "@/lib/auth-service"
+import { COUNTRIES } from "@/lib/countries"
 
 const currencies = [
   "USD - US Dollar",
@@ -32,66 +33,7 @@ const currencies = [
   "NZD - New Zealand Dollar",
 ]
 
-const countries = [
-  "Afghanistan",
-  "Albania",
-  "Algeria",
-  "Argentina",
-  "Australia",
-  "Austria",
-  "Bangladesh",
-  "Belgium",
-  "Brazil",
-  "Canada",
-  "Chile",
-  "China",
-  "Colombia",
-  "Denmark",
-  "Egypt",
-  "Finland",
-  "France",
-  "Germany",
-  "Ghana",
-  "Greece",
-  "India",
-  "Indonesia",
-  "Iran",
-  "Iraq",
-  "Ireland",
-  "Israel",
-  "Italy",
-  "Japan",
-  "Kenya",
-  "Liberia",
-  "Madagascar",
-  "Malaysia",
-  "Mexico",
-  "Morocco",
-  "Netherlands",
-  "New Zealand",
-  "Nigeria",
-  "Norway",
-  "Pakistan",
-  "Peru",
-  "Philippines",
-  "Poland",
-  "Portugal",
-  "Russia",
-  "Saudi Arabia",
-  "Singapore",
-  "South Africa",
-  "South Korea",
-  "Spain",
-  "Sweden",
-  "Switzerland",
-  "Thailand",
-  "Turkey",
-  "Ukraine",
-  "United Arab Emirates",
-  "United Kingdom",
-  "United States",
-  "Vietnam",
-].sort()
+const countries = COUNTRIES
 
 interface AuthPageProps {
   onLogin: (userProfile: any) => void
@@ -460,7 +402,7 @@ export function AuthPage({ onLogin }: AuthPageProps) {
                         focusedField === "country" ? "ring-2 ring-amber-500 shadow-lg shadow-amber-500/20" : ""
                       } ${errors.country ? "ring-2 ring-red-500" : ""}`}
                     >
-                      <SelectValue placeholder="Afghanistan" />
+                      <SelectValue placeholder="Select a country" />
                     </SelectTrigger>
                     <SelectContent className="bg-white border-neutral-200 text-neutral-900 max-h-60">
                       {countries.map((country) => (
@@ -495,7 +437,7 @@ export function AuthPage({ onLogin }: AuthPageProps) {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -tranneutral-y-1/2 text-neutral-500 hover:text-neutral-700 transition-colors"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-700 transition-colors"
                     disabled={isLoading}
                   >
                     {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
@@ -528,7 +470,7 @@ export function AuthPage({ onLogin }: AuthPageProps) {
                     <button
                       type="button"
                       onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                      className="absolute right-3 top-1/2 -tranneutral-y-1/2 text-neutral-500 hover:text-neutral-700 transition-colors"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-700 transition-colors"
                       disabled={isLoading}
                     >
                       {showConfirmPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}

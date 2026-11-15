@@ -4,6 +4,8 @@ import { useState, useEffect } from "react"
 import { collection, getDocs } from "firebase/firestore"
 import { db } from "@/lib/firebase"
 import { updateUserBalances, updateUserProfile } from "@/lib/auth-service"
+import { deleteUserAccount } from "@/lib/admin-service"
+import { isAdminEmail } from "@/lib/admin-emails"
 import type { UserProfile } from "@/lib/auth-service"
 
 export function UsersManagement() {
@@ -14,10 +16,39 @@ export function UsersManagement() {
   const [editForm, setEditForm] = useState<Partial<UserProfile>>({})
   const [balanceAdjustment, setBalanceAdjustment] = useState({ amount: 0, type: "add" as "add" | "deduct" })
   const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<UserProfile | null>(null)
+  const [deleteConfirmText, setDeleteConfirmText] = useState("")
+  const [isDeleting, setIsDeleting] = useState(false)
 
   useEffect(() => {
     loadUsers()
   }, [])
+
+  const openDelete = (user: UserProfile) => {
+    setError(null)
+    setSuccess(null)
+    setDeleteConfirmText("")
+    setDeleteTarget(user)
+  }
+
+  const handleDeleteUser = async () => {
+    if (!deleteTarget) return
+    setIsDeleting(true)
+    setError(null)
+    setSuccess(null)
+
+    const result = await deleteUserAccount(deleteTarget.uid)
+    if (result.success) {
+      setUsers((prev) => prev.filter((u) => u.uid !== deleteTarget.uid))
+      setSuccess(`Account for ${deleteTarget.email || deleteTarget.username} was permanently deleted.`)
+      setDeleteTarget(null)
+    } else {
+      setError(result.error || "Failed to delete account")
+      setDeleteTarget(null)
+    }
+    setIsDeleting(false)
+  }
 
   const loadUsers = async () => {
     try {
@@ -294,6 +325,58 @@ export function UsersManagement() {
       </div>
 
       {error && <div className="bg-red-500/20 border border-red-500 text-red-400 px-4 py-3 rounded-lg">{error}</div>}
+      {success && (
+        <div className="bg-emerald-500/20 border border-emerald-500 text-emerald-400 px-4 py-3 rounded-lg">{success}</div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[100] bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-red-500/40 rounded-xl p-6 w-full max-w-md space-y-4">
+            <h3 className="text-xl font-bold text-white">Delete this account?</h3>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              This permanently deletes <span className="font-semibold text-white">{deleteTarget.email}</span>
+              {deleteTarget.firstName ? ` (${deleteTarget.firstName} ${deleteTarget.lastName})` : ""}: their login,
+              profile, balances, transactions, KYC documents, activity log and support messages. This cannot be
+              undone. Deposit and withdrawal request records are kept for your audit trail.
+            </p>
+            {(deleteTarget.balance > 0 || deleteTarget.profitBalance > 0) && (
+              <p className="text-sm text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                This user still has funds (main ${(deleteTarget.balance || 0).toLocaleString()}, profit $
+                {(deleteTarget.profitBalance || 0).toLocaleString()}).
+              </p>
+            )}
+            <div>
+              <label className="text-sm text-slate-400 mb-2 block">
+                Type <span className="font-mono text-red-400">DELETE</span> to confirm
+              </label>
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                disabled={isDeleting}
+                autoComplete="off"
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-red-500"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={handleDeleteUser}
+                disabled={isDeleting || deleteConfirmText.trim() !== "DELETE"}
+                className="flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-medium py-2 rounded-lg"
+              >
+                {isDeleting ? "Deleting..." : "Delete permanently"}
+              </button>
+              <button
+                onClick={() => setDeleteTarget(null)}
+                disabled={isDeleting}
+                className="flex-1 bg-slate-800 hover:bg-slate-700 text-white font-medium py-2 rounded-lg"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="bg-slate-900 rounded-lg p-4 border border-slate-800">
         <input
@@ -353,12 +436,22 @@ export function UsersManagement() {
                       </span>
                     </td>
                     <td className="px-4 py-4">
-                      <button
-                        onClick={() => handleEditUser(user)}
-                        className="text-amber-500 hover:text-amber-400 font-medium text-sm"
-                      >
-                        Edit
-                      </button>
+                      <div className="flex items-center gap-4">
+                        <button
+                          onClick={() => handleEditUser(user)}
+                          className="text-amber-500 hover:text-amber-400 font-medium text-sm"
+                        >
+                          Edit
+                        </button>
+                        {!isAdminEmail(user.email) && (
+                          <button
+                            onClick={() => openDelete(user)}
+                            className="text-red-500 hover:text-red-400 font-medium text-sm"
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))

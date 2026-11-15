@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Eye, EyeOff, Mail, DollarSign, Loader2, CheckCircle, AlertCircle } from "lucide-react"
 import { signUpWithEmail } from "@/lib/auth-service"
+import { COUNTRIES } from "@/lib/countries"
 
 const currencies = [
   "USD - US Dollar",
@@ -34,16 +35,7 @@ const currencies = [
   "NZD - New Zealand Dollar",
 ]
 
-const countries = [
-  "Afghanistan", "Albania", "Algeria", "Argentina", "Australia", "Austria", "Bangladesh", "Belgium", 
-  "Brazil", "Canada", "Chile", "China", "Colombia", "Denmark", "Egypt", "Finland", "France", "Germany",
-  "Ghana", "Greece", "India", "Indonesia", "Iran", "Iraq", "Ireland", "Israel", "Italy", "Japan",
-  "Kenya", "Liberia", "Madagascar", "Malaysia", "Mexico", "Morocco", "Netherlands", "New Zealand",
-  "Nigeria", "Norway", "Pakistan", "Peru", "Philippines", "Poland", "Portugal", "Russia",
-  "Saudi Arabia", "Singapore", "South Africa", "South Korea", "Spain", "Sweden", "Switzerland",
-  "Thailand", "Turkey", "Ukraine", "United Arab Emirates", "United Kingdom", "United States",
-  "Vietnam"
-].sort()
+const countries = COUNTRIES
 
 export default function SignUpPage() {
   const router = useRouter()

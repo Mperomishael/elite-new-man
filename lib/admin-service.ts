@@ -12,7 +12,8 @@ import {
   Timestamp,
   type Unsubscribe,
 } from "firebase/firestore"
-import { db } from "./firebase"
+import { auth, db } from "./firebase"
+import { ADMIN_EMAILS, isAdminEmail } from "./admin-emails"
 import type { UserProfile, Transaction } from "./auth-service"
 export type { Transaction }
 
@@ -77,16 +78,40 @@ export interface AdminWalletSettings {
 // ADMIN CHECK
 // -------------------------
 
-// Centralized list of approved admin emails (verified Google accounts only)
-export const ADMIN_EMAILS = [
-  "empiredigitalsworldwide@gmail.com",
-  "bigdrem35@gmail.com",
-]
+// Approved admin emails live in ./admin-emails (shared with the server API routes)
+export { ADMIN_EMAILS }
 
 export async function isAdminByEmail(email: string): Promise<boolean> {
-  if (!email) return false
-  const normalized = email.trim().toLowerCase()
-  return ADMIN_EMAILS.some((adminEmail) => adminEmail.toLowerCase() === normalized)
+  return isAdminEmail(email)
+}
+
+// -------------------------
+// DELETE USER ACCOUNT (admin only)
+// Runs on the server (/api/admin/delete-user) because deleting someone else's
+// Firebase login requires the Admin SDK. The server re-verifies the admin's token.
+// -------------------------
+
+export async function deleteUserAccount(uid: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const currentUser = auth.currentUser
+    if (!currentUser) return { success: false, error: "You are not signed in." }
+
+    const idToken = await currentUser.getIdToken(true)
+    const res = await fetch("/api/admin/delete-user", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify({ uid }),
+    })
+
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || `Delete failed (${res.status})` }
+    }
+    return { success: true }
+  } catch (error: any) {
+    console.error("[admin] Delete user error:", error)
+    return { success: false, error: error?.message || "Network error while deleting the account." }
+  }
 }
 
 // -------------------------
