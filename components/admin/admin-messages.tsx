@@ -1,8 +1,7 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
-import { collection, query, onSnapshot, addDoc, Timestamp, where, type Unsubscribe } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
 import { Send, MessageSquare, Loader, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
@@ -29,47 +28,42 @@ export function AdminMessages({ adminId }: AdminMessagesProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    let unsubscribe: Unsubscribe | null = null
-
-    try {
-      const q = query(collection(db, "supportMessages"))
-      unsubscribe = onSnapshot(q, (snapshot) => {
-        const msgs: Record<string, SupportMessage[]> = {}
-
-        snapshot.forEach((doc) => {
-          const data = doc.data()
-          const userId = data.userId
-
-          if (!msgs[userId]) {
-            msgs[userId] = []
-          }
-
-          msgs[userId].push({
-            id: doc.id,
-            userId: data.userId,
-            username: data.username,
-            message: data.message,
-            timestamp: data.timestamp?.toMillis?.() || data.timestamp || Date.now(),
-            isAdminReply: data.isAdminReply || false,
-            subject: data.subject,
-          })
+    const supabase = getSupabaseClient()
+    let active = true
+    const load = async () => {
+      const { data, error } = await supabase.from("support_messages").select("*").order("timestamp")
+      if (error) throw error
+      const msgs: Record<string, SupportMessage[]> = {}
+      for (const row of data) {
+        const userId = row.user_id
+        if (!msgs[userId]) msgs[userId] = []
+        msgs[userId].push({
+          id: row.id,
+          userId,
+          username: row.username,
+          message: row.message,
+          timestamp: new Date(row.timestamp).getTime(),
+          isAdminReply: row.is_admin_reply,
+          subject: row.subject,
         })
-
-        // Sort messages within each conversation
-        Object.keys(msgs).forEach((userId) => {
-          msgs[userId].sort((a, b) => a.timestamp - b.timestamp)
-        })
-
+      }
+      if (active) {
         setConversations(msgs)
         setLoading(false)
-      })
-    } catch (err) {
-      console.error("[v0] Error loading messages:", err)
-      setLoading(false)
+      }
     }
-
+    void load().catch((error) => {
+      console.error("[support] Admin messages load failed:", error)
+      if (active) setLoading(false)
+    })
+    const channel = supabase.channel("admin-support-messages").on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "support_messages" },
+      () => { void load().catch((error) => console.error("[support] Realtime refresh failed:", error)) },
+    ).subscribe()
     return () => {
-      if (unsubscribe) unsubscribe()
+      active = false
+      void supabase.removeChannel(channel)
     }
   }, [])
 
@@ -88,14 +82,14 @@ export function AdminMessages({ adminId }: AdminMessagesProps) {
       const userMessages = conversations[selectedUser] || []
       const username = userMessages[0]?.username || "Unknown User"
 
-      await addDoc(collection(db, "supportMessages"), {
-        userId: selectedUser,
+      const { error } = await getSupabaseClient().from("support_messages").insert({
+        user_id: selectedUser,
         username,
         message: replyMessage,
-        timestamp: Timestamp.now(),
-        isAdminReply: true,
-        sentBy: adminId,
+        is_admin_reply: true,
+        sent_by: adminId,
       })
+      if (error) throw error
 
       setReplyMessage("")
     } catch (err) {

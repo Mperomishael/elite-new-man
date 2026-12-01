@@ -2,9 +2,9 @@
 
 import { useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
-import { signInWithPopup, onAuthStateChanged } from "firebase/auth"
-import { auth, googleProvider } from "@/lib/firebase"
-import { isAdminByEmail, createAdminRecord, ADMIN_EMAILS } from "@/lib/admin-service"
+import { getSupabaseClient } from "@/lib/supabase"
+import { subscribeToAuthChanges } from "@/lib/auth-service"
+import { isAdminByEmail } from "@/lib/admin-service"
 import { Button } from "@/components/ui/button"
 import { Loader2, AlertCircle, CheckCircle, ShieldCheck } from "lucide-react"
 
@@ -18,23 +18,21 @@ export default function AdminLoginPage() {
 
   // Only check once on mount — if already a verified admin, skip login
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let active = true
+    const unsubscribe = subscribeToAuthChanges(async (user) => {
       if (user?.email && !didRedirect.current) {
-        const ok = await isAdminByEmail(user.email)
-        if (ok) {
+        const ok = await isAdminByEmail(user.email, user.app_metadata)
+        if (ok && active) {
           didRedirect.current = true
           router.replace("/admin")
           return
         }
       }
-      setIsCheckingAuth(false)
-      // Unsubscribe after first check — we don't want ongoing listener here
-      unsubscribe()
+      if (active) setIsCheckingAuth(false)
     })
-    // Safety: show login form after 3s even if Firebase is slow
-    const timer = setTimeout(() => setIsCheckingAuth(false), 3000)
     return () => {
-      clearTimeout(timer)
+      active = false
+      unsubscribe()
     }
   }, [router])
 
@@ -43,60 +41,15 @@ export default function AdminLoginPage() {
     setMessage(null)
 
     try {
-      const result = await signInWithPopup(auth, googleProvider)
-      const user = result.user
-
-      if (!user.email) {
-        setMessage({ type: "error", text: "Could not retrieve email from Google account." })
-        await auth.signOut()
-        setIsLoading(false)
-        return
-      }
-
-      console.log("[admin-login] Signed in as:", user.email)
-      console.log("[admin-login] Approved emails:", ADMIN_EMAILS)
-
-      const isAdmin = await isAdminByEmail(user.email)
-      console.log("[admin-login] isAdmin result:", isAdmin)
-
-      if (!isAdmin) {
-        setMessage({
-          type: "error",
-          text: `Access denied. "${user.email}" is not an approved admin.`,
-        })
-        await auth.signOut()
-        setIsLoading(false)
-        return
-      }
-
-      // Write admin record — fire and don't await to avoid blocking redirect
-      createAdminRecord(user.uid, user.email, user.displayName || user.email).catch(console.error)
-
-      setMessage({ type: "success", text: "Admin verified! Entering dashboard…" })
-      didRedirect.current = true
-      // Small delay so user sees the success message, then hard navigate
-      setTimeout(() => {
-        window.location.href = "/admin"
-      }, 600)
-
+      const { error } = await getSupabaseClient().auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: `${window.location.origin}/admin` },
+      })
+      if (error) throw error
     } catch (error: any) {
       console.error("[admin-login] Error:", error)
 
-      if (
-        error.code === "auth/popup-closed-by-user" ||
-        error.code === "auth/cancelled-popup-request"
-      ) {
-        setIsLoading(false)
-        return
-      }
-
-      let msg = "Authentication failed. Please try again."
-      if (error.code === "auth/popup-blocked") msg = "Popup was blocked. Please allow popups for this site and try again."
-      else if (error.code === "auth/network-request-failed") msg = "Network error. Check your connection."
-      else if (error.code === "auth/operation-not-allowed") msg = "Google Sign-In is not enabled in Firebase Console."
-      else if (error.message) msg = error.message
-
-      setMessage({ type: "error", text: msg })
+      setMessage({ type: "error", text: error.message || "Authentication failed. Please try again." })
       setIsLoading(false)
     }
   }

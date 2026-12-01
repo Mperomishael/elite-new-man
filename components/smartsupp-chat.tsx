@@ -3,9 +3,7 @@
 import Script from "next/script"
 import { useCallback, useEffect, useRef } from "react"
 import { usePathname } from "next/navigation"
-import { onAuthStateChanged } from "firebase/auth"
-import { doc, getDoc } from "firebase/firestore"
-import { auth, db } from "@/lib/firebase"
+import { subscribeToAuthChanges, getUserProfile } from "@/lib/auth-service"
 import { isAdminEmail } from "@/lib/admin-emails"
 
 // Smartsupp chat keys are public (they are meant to be embedded in the page).
@@ -49,28 +47,27 @@ export function SmartsuppChat() {
 
   // Identify the logged-in customer (never blocks the page, never throws).
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    const unsubscribe = subscribeToAuthChanges(async (user) => {
       if (!user || isAdminEmail(user.email)) {
         identityRef.current = null
         return
       }
-      identityRef.current = { name: user.displayName || undefined, email: user.email || undefined, uid: user.uid }
+      identityRef.current = { name: user.user_metadata?.full_name || user.user_metadata?.name || undefined, email: user.email || undefined, uid: user.id }
       applyIdentity()
       try {
-        const snap = await getDoc(doc(db, "users", user.uid))
-        if (snap.exists()) {
-          const p = snap.data() as any
+        const p = await getUserProfile(user.id)
+        if (p) {
           identityRef.current = {
-            name: p.displayName || `${p.firstName || ""} ${p.lastName || ""}`.trim() || user.displayName || undefined,
+            name: p.displayName || `${p.firstName || ""} ${p.lastName || ""}`.trim() || undefined,
             email: user.email || p.email || undefined,
             username: p.username,
             country: p.country,
-            uid: user.uid,
+            uid: user.id,
           }
           applyIdentity()
         }
       } catch {
-        /* profile lookup is optional */
+        console.warn("[smartsupp] Profile lookup failed; using the auth identity.")
       }
     })
     return () => unsubscribe()

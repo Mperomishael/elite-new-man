@@ -4,7 +4,7 @@ import { Menu, Bell, LogOut } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { UserProfile } from "@/lib/auth-service"
 import { getMessageCount } from "@/lib/news-service"
-import type { AppView } from "@/lib/views"
+import type { AppView } from "@/lib/view"
 
 interface TopBarProps {
   onMenuClick: () => void

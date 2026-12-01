@@ -1,7 +1,7 @@
 "use client"
 
 import { PlusCircle, Bot, Home, FileCheck, Headphones } from "lucide-react"
-import type { AppView } from "@/lib/views"
+import type { AppView } from "@/lib/view"
 
 interface BottomNavProps {
   activeView: string

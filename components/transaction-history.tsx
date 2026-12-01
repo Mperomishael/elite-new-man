@@ -11,10 +11,9 @@ import {
   ArrowUpFromLine,
 } from "lucide-react"
 import type { Transaction } from "@/lib/auth-service"
-import type { Timestamp } from "firebase/firestore"
 
 interface TransactionWithDate extends Transaction {
-  timestamp: Date | Timestamp
+  timestamp: Date | string | number
 }
 
 interface TransactionHistoryProps {
@@ -40,7 +39,7 @@ export function TransactionHistory({ userId }: TransactionHistoryProps) {
 
     // Use real-time listener instead of one-time fetch
     const unsubscribe = listenToUserTransactions(userId, (data) => {
-      // Convert Firestore timestamps to Date
+      // Normalize database timestamps for display.
       const parsedData = data.map((t) => ({
         ...t,
         timestamp: (t.timestamp as any)?.toDate?.() ?? new Date(t.timestamp as any),

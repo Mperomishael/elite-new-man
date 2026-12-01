@@ -151,22 +151,12 @@ export function DepositView({ userId, username }: DepositViewProps) {
         throw new Error("Missing userId, username, or amount")
       }
 
-      let proofBase64 = ""
-      if (proofFile) {
-        proofBase64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(reader.result as string)
-          reader.onerror = reject
-          reader.readAsDataURL(proofFile)
-        })
-      }
-
       const result = await createDepositRequest(
         userId,
         username,
         parsedAmount,
         depositMethod === "crypto" ? (selectedCrypto as "BTC" | "USDT") : "BANK",
-        proofBase64,
+        proofFile,
       )
 
       if (result.success) {

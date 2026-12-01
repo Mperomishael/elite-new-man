@@ -1,8 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { onAuthStateChanged } from "firebase/auth"
-import { auth } from "@/lib/firebase"
+import { subscribeToAuthChanges } from "@/lib/auth-service"
 import { isAdminByEmail } from "@/lib/admin-service"
 import { AdminDashboard } from "@/components/admin/admin-dashboard"
 
@@ -11,12 +10,14 @@ export default function AdminPage() {
   const [adminId, setAdminId] = useState("")
 
   useEffect(() => {
-    // Hard timeout — if Firebase takes more than 5s, show denied rather than spin forever
+    // Keep an unavailable auth session from leaving the admin page in a permanent loading state.
     const timeout = setTimeout(() => {
       setStatus((s) => (s === "loading" ? "nouser" : s))
     }, 5000)
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let active = true
+    const unsubscribe = subscribeToAuthChanges(async (user) => {
+      if (!active) return
       clearTimeout(timeout)
 
       if (!user || !user.email) {
@@ -26,12 +27,11 @@ export default function AdminPage() {
 
       console.log("[admin] Auth user:", user.email)
 
-      // Check entirely in memory — no Firestore round-trip needed here
-      const ok = await isAdminByEmail(user.email)
+      const ok = await isAdminByEmail(user.email, user.app_metadata)
       console.log("[admin] isAdmin:", ok)
 
       if (ok) {
-        setAdminId(user.uid)
+        setAdminId(user.id)
         setStatus("ok")
       } else {
         setStatus("denied")
@@ -39,6 +39,7 @@ export default function AdminPage() {
     })
 
     return () => {
+      active = false
       clearTimeout(timeout)
       unsubscribe()
     }

@@ -1,25 +1,7 @@
-// admin-service.ts
-import {
-  doc,
-  setDoc,
-  getDoc,
-  collection,
-  query,
-  where,
-  getDocs,
-  updateDoc,
-  onSnapshot,
-  Timestamp,
-  type Unsubscribe,
-} from "firebase/firestore"
-import { auth, db } from "./firebase"
+import { getSupabaseClient } from "./supabase"
 import { ADMIN_EMAILS, isAdminEmail } from "./admin-emails"
-import type { UserProfile, Transaction } from "./auth-service"
+import type { Transaction } from "./auth-service"
 export type { Transaction }
-
-// -------------------------
-// INTERFACES
-// -------------------------
 
 export interface BankDetails {
   bankName: string
@@ -36,11 +18,11 @@ export interface WithdrawalRequest {
   userId: string
   username: string
   amount: number
-  crypto: "BTC" | "USDT" | "ETH" | "BANK" | string
+  crypto: string
   walletAddress: string
   status: "pending" | "approved" | "rejected" | "completed"
-  requestedAt: Timestamp
-  processedAt?: Timestamp
+  requestedAt: string
+  processedAt?: string
   processedBy?: string
 }
 
@@ -53,8 +35,8 @@ export interface DepositRequest {
   currency: "BTC" | "USDT" | "XRP" | "ETH" | "BANK"
   proofScreenshot: string
   status: "pending" | "completed" | "rejected"
-  requestedAt: Timestamp
-  processedAt?: Timestamp
+  requestedAt: string
+  processedAt?: string
   processedBy?: string
 }
 
@@ -70,311 +52,300 @@ export interface AdminWalletSettings {
   bankDetails?: BankDetails
   whatsappNumber?: string
   supportPhone?: string
-  lastUpdated: Timestamp
+  lastUpdated: string
   updatedBy: string
 }
 
-// -------------------------
-// ADMIN CHECK
-// -------------------------
-
-// Approved admin emails live in ./admin-emails (shared with the server API routes)
 export { ADMIN_EMAILS }
 
-export async function isAdminByEmail(email: string): Promise<boolean> {
-  return isAdminEmail(email)
+export async function isAdminByEmail(email: string, appMetadata?: Record<string, unknown>): Promise<boolean> {
+  return isAdminEmail(email) && appMetadata?.role === "admin"
 }
-
-// -------------------------
-// DELETE USER ACCOUNT (admin only)
-// Runs on the server (/api/admin/delete-user) because deleting someone else's
-// Firebase login requires the Admin SDK. The server re-verifies the admin's token.
-// -------------------------
 
 export async function deleteUserAccount(uid: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const currentUser = auth.currentUser
-    if (!currentUser) return { success: false, error: "You are not signed in." }
+    const { data: { session }, error: sessionError } = await getSupabaseClient().auth.getSession()
+    if (sessionError) throw sessionError
+    if (!session) return { success: false, error: "You are not signed in." }
 
-    const idToken = await currentUser.getIdToken(true)
-    const res = await fetch("/api/admin/delete-user", {
+    const response = await fetch("/api/admin/delete-user", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
       body: JSON.stringify({ uid }),
     })
-
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok || !data.success) {
-      return { success: false, error: data.error || `Delete failed (${res.status})` }
-    }
+    const data = await response.json()
+    if (!response.ok || !data.success) return { success: false, error: data.error || `Delete failed (${response.status})` }
     return { success: true }
-  } catch (error: any) {
-    console.error("[admin] Delete user error:", error)
-    return { success: false, error: error?.message || "Network error while deleting the account." }
+  } catch (error) {
+    console.error("[admin] Delete user failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Network error while deleting the account." }
   }
 }
 
-// -------------------------
-// ADMIN RECORD
-// -------------------------
-
-export async function createAdminRecord(
-  userId: string,
-  email: string,
-  displayName?: string
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const adminRecord = {
-      userId,
-      email,
-      displayName: displayName || email,
-      createdAt: Timestamp.now(),
-      role: "admin",
-    }
-    await setDoc(doc(db, "admins", userId), adminRecord)
-    return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Create admin record error:", error)
-    return { success: false, error: error.message }
+function walletSettingsFromRow(row: Record<string, any>): AdminWalletSettings {
+  return {
+    btcAddress: row.btc_address || "",
+    btcTag: row.btc_tag || "",
+    usdtAddress: row.usdt_address || "",
+    usdtTag: row.usdt_tag || "",
+    xrpAddress: row.xrp_address || "",
+    xrpTag: row.xrp_tag || "",
+    ethAddress: row.eth_address || "",
+    ethTag: row.eth_tag || "",
+    bankDetails: row.bank_details || undefined,
+    whatsappNumber: row.whatsapp_number || "",
+    supportPhone: row.support_phone || "",
+    lastUpdated: row.updated_at || "",
+    updatedBy: row.updated_by || "",
   }
 }
-
-// -------------------------
-// WALLET SETTINGS
-// -------------------------
 
 export async function getAdminWalletSettings(): Promise<AdminWalletSettings | null> {
-  try {
-    const docSnap = await getDoc(doc(db, "settings", "wallets"))
-    if (!docSnap.exists()) return null
-    return docSnap.data() as AdminWalletSettings
-  } catch (error) {
-    console.error("[v0] Get admin wallet settings error:", error)
-    return null
-  }
+  const { data, error } = await getSupabaseClient().from("wallet_settings").select("*").eq("id", 1).maybeSingle()
+  if (error) throw error
+  return data ? walletSettingsFromRow(data) : null
 }
 
 export async function updateAdminWalletSettings(
-  settings: Omit<AdminWalletSettings, "lastUpdated">
+  settings: Omit<AdminWalletSettings, "lastUpdated">,
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const updatedSettings: AdminWalletSettings = {
-      ...settings,
-      lastUpdated: Timestamp.now(),
-    }
-    await setDoc(doc(db, "settings", "wallets"), updatedSettings)
+    const { error } = await getSupabaseClient().from("wallet_settings").upsert({
+      id: 1,
+      btc_address: settings.btcAddress,
+      btc_tag: settings.btcTag,
+      usdt_address: settings.usdtAddress,
+      usdt_tag: settings.usdtTag,
+      xrp_address: settings.xrpAddress,
+      xrp_tag: settings.xrpTag,
+      eth_address: settings.ethAddress,
+      eth_tag: settings.ethTag,
+      bank_details: settings.bankDetails || null,
+      whatsapp_number: settings.whatsappNumber || null,
+      support_phone: settings.supportPhone || null,
+      updated_by: settings.updatedBy,
+      updated_at: new Date().toISOString(),
+    })
+    if (error) throw error
     return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Update wallet settings error:", error)
-    return { success: false, error: error.message }
+  } catch (error) {
+    console.error("[admin] Wallet settings update failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to update wallet settings." }
   }
 }
 
-// Real-time listener for bank details
-export function listenToBankDetails(callback: (details: BankDetails | null) => void): Unsubscribe {
-  return onSnapshot(doc(db, "settings", "wallets"), (snap) => {
-    callback(snap.exists() ? (snap.data() as any).bankDetails || null : null)
+export function listenToBankDetails(callback: (details: BankDetails | null) => void) {
+  const supabase = getSupabaseClient()
+  const load = async () => {
+    const settings = await getAdminWalletSettings()
+    callback(settings?.bankDetails || null)
+  }
+  const channel = supabase.channel("wallet-settings").on(
+    "postgres_changes",
+    { event: "*", schema: "public", table: "wallet_settings", filter: "id=eq.1" },
+    () => { void load().catch((error) => console.error("[settings] Realtime refresh failed:", error)) },
+  ).subscribe((status) => {
+    if (status === "SUBSCRIBED") void load().catch((error) => console.error("[settings] Initial load failed:", error))
   })
+  return () => { void supabase.removeChannel(channel) }
 }
-
-// -------------------------
-// WITHDRAWAL REQUESTS
-// -------------------------
 
 export async function createWithdrawalRequest(
-  userId: string,
+  _userId: string,
   username: string,
   amount: number,
-  crypto: "BTC" | "USDT" | string,
-  destination: string
+  crypto: string,
+  destination: string,
 ): Promise<{ success: boolean; error?: string; requestId?: string; newBalance?: number }> {
   try {
-    const requestId = `WD-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-    const userRef = doc(db, "users", userId)
-    const userSnap = await getDoc(userRef)
-    if (!userSnap.exists()) return { success: false, error: "User not found" }
-
-    const userData = userSnap.data() as UserProfile
-    if ((userData.balance || 0) < amount) return { success: false, error: "Insufficient balance" }
-
-    const withdrawal: WithdrawalRequest = {
-      id: requestId,
-      userId,
-      username,
-      amount,
-      crypto: crypto as "BTC" | "USDT" | "BANK",
-      walletAddress: destination,
-      status: "pending",
-      requestedAt: Timestamp.now(),
-    }
-
-    await setDoc(doc(db, "withdrawalRequests", requestId), withdrawal)
-
-    const newBalance = userData.balance - amount
-    await setDoc(userRef, { balance: newBalance }, { merge: true })
-
-    // Add transaction
-    const txnId = `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-    await setDoc(doc(db, "users", userId, "transactions", txnId), {
-      id: txnId,
-      type: "withdraw",
-      amount,
-      currency: crypto === "BANK" ? "BANK" : crypto,
-      status: "pending",
-      timestamp: Timestamp.now(),
-      description: `Withdrawal request #${requestId}`,
+    const { data, error } = await getSupabaseClient().rpc("create_withdrawal_request", {
+      p_username: username,
+      p_amount: amount,
+      p_crypto: crypto,
+      p_destination: destination,
     })
-
-    return { success: true, requestId, newBalance }
-  } catch (error: any) {
-    console.error("[v0] Create withdrawal request error:", error)
-    return { success: false, error: error.message }
+    if (error) throw error
+    return { success: true, requestId: data.id, newBalance: Number(data.balance) }
+  } catch (error) {
+    console.error("[withdrawal] Request failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to submit withdrawal request." }
   }
 }
 
-export async function approveWithdrawal(
-  requestId: string,
-  adminId: string
-): Promise<{ success: boolean; error?: string }> {
+export async function approveWithdrawal(requestId: string, adminId: string) {
   try {
-    const wdRef = doc(db, "withdrawalRequests", requestId)
-    const wdSnap = await getDoc(wdRef)
-    if (!wdSnap.exists()) return { success: false, error: "Withdrawal request not found" }
-
-    const wdData = wdSnap.data() as WithdrawalRequest
-    await updateDoc(wdRef, { status: "completed", processedAt: Timestamp.now(), processedBy: adminId })
-
-    // Update user transactions
-    const txnRef = collection(db, "users", wdData.userId, "transactions")
-    const q = query(txnRef, where("description", "==", `Withdrawal request #${requestId}`))
-    const snapshot = await getDocs(q)
-    for (const docSnap of snapshot.docs) {
-      await updateDoc(doc(db, "users", wdData.userId, "transactions", docSnap.id), { status: "completed" })
-    }
-
+    const { error } = await getSupabaseClient().rpc("approve_withdrawal", {
+      p_request_id: requestId,
+      p_admin_id: adminId,
+    })
+    if (error) throw error
     return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Approve withdrawal error:", error)
-    return { success: false, error: error.message }
+  } catch (error) {
+    console.error("[withdrawal] Approval failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to approve withdrawal." }
   }
 }
 
-// Real-time listener for withdrawal requests of a user
-export function listenToWithdrawalStatus(userId: string, callback: (withdrawals: WithdrawalRequest[]) => void): Unsubscribe {
-  const q = query(collection(db, "withdrawalRequests"), where("userId", "==", userId))
-  return onSnapshot(q, (snap) => callback(snap.docs.map((d) => d.data() as WithdrawalRequest)))
+export async function reviewKYCDocument(
+  documentId: string,
+  status: "approved" | "rejected",
+  adminId: string,
+  rejectionReason?: string,
+) {
+  const { error } = await getSupabaseClient().rpc("review_kyc_document", {
+    p_document_id: documentId,
+    p_status: status,
+    p_admin_id: adminId,
+    p_rejection_reason: rejectionReason || null,
+  })
+  if (error) throw error
 }
 
-// -------------------------
-// DEPOSIT REQUESTS
-// -------------------------
+export async function deleteKYCDocument(documentId: string, documentPath: string) {
+  const supabase = getSupabaseClient()
+  const { error } = await supabase.from("kyc_documents").delete().eq("id", documentId)
+  if (error) throw error
+  const { error: storageError } = await supabase.storage.from("kyc-documents").remove([documentPath])
+  if (storageError) throw storageError
+}
+
+export function listenToWithdrawalStatus(userId: string, callback: (withdrawals: WithdrawalRequest[]) => void) {
+  const supabase = getSupabaseClient()
+  const load = async () => {
+    const { data, error } = await supabase.from("withdrawal_requests").select("*").eq("user_id", userId)
+    if (error) throw error
+    callback(data.map(withdrawalFromRow))
+  }
+  const channel = supabase.channel(`withdrawals:${userId}`).on(
+    "postgres_changes",
+    { event: "*", schema: "public", table: "withdrawal_requests", filter: `user_id=eq.${userId}` },
+    () => { void load().catch((error) => console.error("[withdrawal] Realtime refresh failed:", error)) },
+  ).subscribe((status) => {
+    if (status === "SUBSCRIBED") void load().catch((error) => console.error("[withdrawal] Initial load failed:", error))
+  })
+  return () => { void supabase.removeChannel(channel) }
+}
+
+function withdrawalFromRow(row: Record<string, any>): WithdrawalRequest {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    username: row.username,
+    amount: Number(row.amount),
+    crypto: row.crypto,
+    walletAddress: row.wallet_address,
+    status: row.status,
+    requestedAt: row.requested_at,
+    processedAt: row.processed_at || undefined,
+    processedBy: row.processed_by || undefined,
+  }
+}
 
 export async function createDepositRequest(
   userId: string,
   username: string,
   amount: number,
   currency: "BTC" | "USDT" | "XRP" | "BANK",
-  proofScreenshot: string
+  proofFile: File | null,
 ): Promise<{ success: boolean; error?: string; requestId?: string; transactionId?: string }> {
+  let uploadedPath: string | null = null
   try {
-    const requestId = `DEPOSIT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-    const transactionId = `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-    const deposit: DepositRequest = {
-      id: requestId,
-      transactionId,
-      userId,
-      username,
-      amount,
-      currency,
-      proofScreenshot,
-      status: "pending",
-      requestedAt: Timestamp.now(),
+    const supabase = getSupabaseClient()
+    const { data: authData, error: authError } = await supabase.auth.getUser()
+    if (authError) throw authError
+    if (authData.user?.id !== userId) throw new Error("You can only submit a deposit for your own account.")
+    if (proofFile) {
+      if (proofFile.size > 5 * 1024 * 1024 || !["image/png", "image/jpeg", "application/pdf"].includes(proofFile.type)) {
+        throw new Error("Deposit proof must be a PNG, JPG, or PDF file under 5MB.")
+      }
+      uploadedPath = `${userId}/${crypto.randomUUID()}-${proofFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`
+      const { error: uploadError } = await supabase.storage.from("deposit-proofs").upload(uploadedPath, proofFile, {
+        contentType: proofFile.type,
+        upsert: false,
+      })
+      if (uploadError) throw uploadError
     }
-
-    await setDoc(doc(db, "depositRequests", requestId), deposit)
-
-    // Add transaction with transaction ID
-    await setDoc(doc(db, "users", userId, "transactions", transactionId), {
-      id: transactionId,
-      type: "deposit",
-      amount,
-      currency,
-      status: "pending",
-      timestamp: Timestamp.now(),
-      description: `Deposit request #${requestId}`,
-      receiptUrl: proofScreenshot,
+    const { data, error } = await supabase.rpc("create_deposit_request", {
+      p_username: username,
+      p_amount: amount,
+      p_currency: currency,
+      p_proof_screenshot: uploadedPath || "",
     })
-
-    return { success: true, requestId, transactionId }
-  } catch (error: any) {
-    console.error("[v0] Create deposit request error:", error)
-    return { success: false, error: error.message }
-  }
-}
-
-export async function approveDeposit(
-  requestId: string,
-  adminId: string,
-  creditAmount?: number
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const depRef = doc(db, "depositRequests", requestId)
-    const depSnap = await getDoc(depRef)
-    if (!depSnap.exists()) return { success: false, error: "Deposit request not found" }
-
-    const depData = depSnap.data() as DepositRequest
-    const amount = creditAmount ?? depData.amount
-
-    await updateDoc(depRef, { status: "completed", processedAt: Timestamp.now(), processedBy: adminId })
-
-    const userRef = doc(db, "users", depData.userId)
-    const userSnap = await getDoc(userRef)
-    const currentBalance = userSnap.exists() ? (userSnap.data() as any).balance || 0 : 0
-    await setDoc(userRef, { balance: currentBalance + amount }, { merge: true })
-
-    // Update user transactions
-    const txnRef = collection(db, "users", depData.userId, "transactions")
-    const q = query(txnRef, where("description", "==", `Deposit request #${requestId}`))
-    const snapshot = await getDocs(q)
-    for (const docSnap of snapshot.docs) {
-      await updateDoc(doc(db, "users", depData.userId, "transactions", docSnap.id), { status: "completed" })
+    if (error) throw error
+    return { success: true, requestId: data.id, transactionId: data.transaction_id }
+  } catch (error) {
+    if (uploadedPath) {
+      const { error: cleanupError } = await getSupabaseClient().storage.from("deposit-proofs").remove([uploadedPath])
+      if (cleanupError) console.error("[deposit] Failed to remove unlinked proof file:", cleanupError)
     }
-
-    return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Approve deposit error:", error)
-    return { success: false, error: error.message }
+    console.error("[deposit] Request failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to submit deposit request." }
   }
 }
 
-export async function rejectDeposit(
-  requestId: string,
-  adminId: string
-): Promise<{ success: boolean; error?: string }> {
+export async function approveDeposit(requestId: string, adminId: string, creditAmount?: number) {
   try {
-    const depRef = doc(db, "depositRequests", requestId)
-    const depSnap = await getDoc(depRef)
-    if (!depSnap.exists()) return { success: false, error: "Deposit request not found" }
-
-    const depData = depSnap.data() as DepositRequest
-    await updateDoc(depRef, { status: "rejected", processedAt: Timestamp.now(), processedBy: adminId })
-
-    // Update user transactions to rejected
-    const txnRef = collection(db, "users", depData.userId, "transactions")
-    const q = query(txnRef, where("description", "==", `Deposit request #${requestId}`))
-    const snapshot = await getDocs(q)
-    for (const docSnap of snapshot.docs) {
-      await updateDoc(doc(db, "users", depData.userId, "transactions", docSnap.id), { status: "rejected" })
-    }
-
+    const { error } = await getSupabaseClient().rpc("approve_deposit", {
+      p_request_id: requestId,
+      p_admin_id: adminId,
+      p_credit_amount: creditAmount ?? null,
+    })
+    if (error) throw error
     return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Reject deposit error:", error)
-    return { success: false, error: error.message }
+  } catch (error) {
+    console.error("[deposit] Approval failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to approve deposit." }
   }
 }
 
-// Real-time listener for deposit requests
-export function listenToDepositRequests(callback: (deposits: DepositRequest[]) => void): Unsubscribe {
-  return onSnapshot(collection(db, "depositRequests"), (snap) => callback(snap.docs.map((d) => d.data() as DepositRequest)))
+export async function rejectDeposit(requestId: string, adminId: string) {
+  try {
+    const { error } = await getSupabaseClient().rpc("reject_deposit", {
+      p_request_id: requestId,
+      p_admin_id: adminId,
+    })
+    if (error) throw error
+    return { success: true }
+  } catch (error) {
+    console.error("[deposit] Rejection failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to reject deposit." }
+  }
+}
+
+export function listenToDepositRequests(callback: (deposits: DepositRequest[]) => void) {
+  const supabase = getSupabaseClient()
+  const load = async () => {
+    const { data, error } = await supabase.from("deposit_requests").select("*")
+    if (error) throw error
+    const deposits = await Promise.all(data.map(async (row) => {
+      let proofScreenshot = ""
+      if (row.proof_screenshot) {
+        const { data: signed, error: signedError } = await supabase.storage.from("deposit-proofs").createSignedUrl(row.proof_screenshot, 3600)
+        if (signedError) throw signedError
+        proofScreenshot = signed.signedUrl
+      }
+      return {
+      id: row.id,
+      transactionId: row.transaction_id,
+      userId: row.user_id || "",
+      username: row.username,
+      amount: Number(row.amount),
+      currency: row.currency,
+      proofScreenshot,
+      status: row.status,
+      requestedAt: row.requested_at,
+      processedAt: row.processed_at || undefined,
+      processedBy: row.processed_by || undefined,
+      }
+    }))
+    callback(deposits)
+  }
+  const channel = supabase.channel("deposit-requests").on(
+    "postgres_changes",
+    { event: "*", schema: "public", table: "deposit_requests" },
+    () => { void load().catch((error) => console.error("[deposit] Realtime refresh failed:", error)) },
+  ).subscribe((status) => {
+    if (status === "SUBSCRIBED") void load().catch((error) => console.error("[deposit] Initial load failed:", error))
+  })
+  return () => { void supabase.removeChannel(channel) }
 }

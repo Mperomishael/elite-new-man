@@ -2,8 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { Search, TrendingUp, Star } from "lucide-react"
-import { auth } from "@/lib/firebase"
-import { getUserProfile, getUserTransactions, updateUserBalance, addTransaction, logUserActivity } from "@/lib/auth-service"
+import { getCurrentUser, getUserProfile, getUserTransactions, executeTrade, logUserActivity } from "@/lib/auth-service"
 
 export function BuyingView() {
   const [searchQuery, setSearchQuery] = useState("")
@@ -16,13 +15,13 @@ export function BuyingView() {
 
   useEffect(() => {
     const fetchUserData = async () => {
-      const user = auth.currentUser
+      const user = await getCurrentUser()
       if (user) {
-        const profile = await getUserProfile(user.uid)
+        const profile = await getUserProfile(user.id)
         if (profile) {
           setUserBalance(profile.balance)
         }
-        const userTransactions = await getUserTransactions(user.uid)
+        const userTransactions = await getUserTransactions(user.id)
         const buyTransactions = userTransactions.filter((t) => t.type === "buy")
         setTransactions(buyTransactions)
       }
@@ -292,7 +291,7 @@ export function BuyingView() {
             onClick={async () => {
               if (!selectedAsset || !amount || Number.parseFloat(amount) <= 0) return
 
-              const user = auth.currentUser
+              const user = await getCurrentUser()
               if (!user) return
 
               const buyAmount = Number.parseFloat(amount)
@@ -301,24 +300,23 @@ export function BuyingView() {
                 return
               }
 
-              const newBalance = userBalance - buyAmount
-              await updateUserBalance(user.uid, newBalance)
-
               const assetPrice = assets.find((a) => a.symbol === selectedAsset)?.price || 0
               const quantity = buyAmount / assetPrice
-
-              // Enhanced buy button with real-time transaction sync
-              await addTransaction(user.uid, {
-                type: "buy",
-                amount: buyAmount,
-                currency: selectedAsset,
-                status: "completed",
-                timestamp: new Date().toISOString(),
-                description: `Bought ${quantity.toFixed(6)} ${selectedAsset} at $${assetPrice}`,
-              })
+              let result: { balance: number }
+              try {
+                result = await executeTrade(
+                  "buy",
+                  buyAmount,
+                  selectedAsset,
+                  `Bought ${quantity.toFixed(6)} ${selectedAsset} at $${assetPrice}`,
+                )
+              } catch (error) {
+                alert(error instanceof Error ? error.message : "Purchase failed. Please try again.")
+                return
+              }
 
               try {
-                await logUserActivity(user.uid, {
+                await logUserActivity(user.id, {
                   type: "trade",
                   description: `Bought ${quantity.toFixed(6)} ${selectedAsset} at $${assetPrice}`,
                   amount: buyAmount,
@@ -327,7 +325,7 @@ export function BuyingView() {
                 console.error("[v0] Failed to log trade activity:", err)
               }
 
-              setUserBalance(newBalance)
+              setUserBalance(result.balance)
               setAmount("")
               setSelectedAsset(null)
               alert("Purchase successful! Check transaction history for details.")

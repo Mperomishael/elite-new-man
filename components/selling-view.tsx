@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { TrendingDown, Wallet } from "lucide-react"
-import { auth, getUserProfile, getUserTransactions, updateUserBalance, addTransaction, logUserActivity } from "@/lib/auth-service"
+import { getCurrentUser, getUserProfile, getUserTransactions, executeTrade, logUserActivity } from "@/lib/auth-service"
 
 export function SellingView() {
   const [selectedAsset, setSelectedAsset] = useState<string | null>(null)
@@ -14,13 +14,13 @@ export function SellingView() {
 
   useEffect(() => {
     const fetchUserData = async () => {
-      const user = auth.currentUser
+      const user = await getCurrentUser()
       if (user) {
-        const profile = await getUserProfile(user.uid)
+        const profile = await getUserProfile(user.id)
         if (profile) {
           setUserBalance(profile.balance)
         }
-        const userTransactions = await getUserTransactions(user.uid)
+        const userTransactions = await getUserTransactions(user.id)
         const sellTransactions = userTransactions.filter((t) => t.type === "sell")
         setTransactions(sellTransactions)
       }
@@ -317,7 +317,7 @@ export function SellingView() {
             onClick={async () => {
               if (!selectedAsset || !amount || Number.parseFloat(amount) <= 0) return
 
-              const user = auth.currentUser
+              const user = await getCurrentUser()
               if (!user) return
 
               const holding = holdings.find((h) => h.symbol === selectedAsset)
@@ -328,21 +328,21 @@ export function SellingView() {
 
               const sellQuantity = Number.parseFloat(amount)
               const sellAmount = sellQuantity * (holding.currentPrice || 0)
-              const newBalance = userBalance + sellAmount
-
-              await updateUserBalance(user.uid, newBalance)
-
-              await addTransaction(user.uid, {
-                type: "sell",
-                amount: sellAmount,
-                currency: selectedAsset,
-                status: "completed",
-                timestamp: new Date().toISOString(),
-                description: `Sold ${sellQuantity} ${selectedAsset} at $${holding.currentPrice}`,
-              })
+              let result: { balance: number }
+              try {
+                result = await executeTrade(
+                  "sell",
+                  sellAmount,
+                  selectedAsset,
+                  `Sold ${sellQuantity} ${selectedAsset} at $${holding.currentPrice}`,
+                )
+              } catch (error) {
+                alert(error instanceof Error ? error.message : "Sale failed. Please try again.")
+                return
+              }
 
               try {
-                await logUserActivity(user.uid, {
+                await logUserActivity(user.id, {
                   type: "trade",
                   description: `Sold ${sellQuantity} ${selectedAsset} at $${holding.currentPrice}`,
                   amount: sellAmount,
@@ -351,7 +351,7 @@ export function SellingView() {
                 console.error("[v0] Failed to log trade activity:", err)
               }
 
-              setUserBalance(newBalance)
+              setUserBalance(result.balance)
               setAmount("")
               setSelectedAsset(null)
               alert("Sale successful! Check transaction history for details.")

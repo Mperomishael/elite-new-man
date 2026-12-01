@@ -8,8 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Eye, EyeOff, DollarSign, Loader2, CheckCircle, AlertCircle } from "lucide-react"
-import { signInWithEmail, auth } from "@/lib/auth-service"
-import { sendPasswordResetEmail } from "firebase/auth"
+import { signInWithEmail, sendPasswordReset } from "@/lib/auth-service"
 
 export default function LoginPage() {
   const router = useRouter()
@@ -60,12 +59,11 @@ export default function LoginPage() {
     setIsLoading(true)
     setMessage(null)
     try {
-      await sendPasswordResetEmail(auth, formData.email)
+      await sendPasswordReset(formData.email)
       setMessage({ type: "success", text: "Password reset email sent. Check your inbox." })
     } catch (error: any) {
       console.error("[v0] Password reset error:", error)
       let errText = "Failed to send password reset email."
-      if (error?.code === "auth/user-not-found") errText = "No account found with this email."
       setMessage({ type: "error", text: errText })
     } finally {
       setIsLoading(false)

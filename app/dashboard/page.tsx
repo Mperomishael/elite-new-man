@@ -20,8 +20,7 @@ import { TermsView } from "@/components/terms-view"
 import { ActivityPanel } from "@/components/activity-panel"
 import { OnboardingModal } from "@/components/onboarding-modal"
 import { PageLoader } from "@/components/page-loader"
-import { onAuthStateChanged } from "firebase/auth"
-import { auth } from "@/lib/firebase"
+import { subscribeToAuthChanges } from "@/lib/auth-service"
 import { useRouter } from "next/navigation"
 import {
   getUserProfile,
@@ -64,7 +63,7 @@ export default function TradingDashboard() {
   useEffect(() => {
     let cancelled = false
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    const unsubscribe = subscribeToAuthChanges(async (user) => {
       if (!user) {
         setIsLoading(false)
         router.push("/auth/login")
@@ -77,8 +76,8 @@ export default function TradingDashboard() {
       try {
         // Admins signing in with Google don't need a trader profile; everyone else gets theirs
         // created automatically if an interrupted sign-up left the account without one.
-        const isAdmin = await isAdminByEmail(user.email || "")
-        const profile = isAdmin ? await getUserProfile(user.uid) : await ensureUserProfile(user)
+        const isAdmin = await isAdminByEmail(user.email || "", user.app_metadata)
+        const profile = isAdmin ? await getUserProfile(user.id) : await ensureUserProfile(user)
         if (cancelled) return
 
         if (profile) {
@@ -92,18 +91,18 @@ export default function TradingDashboard() {
           }
 
           // Log login activity (once per session) - never block the dashboard on this
-          if (!sessionStorage.getItem(`login-logged-${user.uid}`)) {
-            logUserActivity(user.uid, {
+          if (!sessionStorage.getItem(`login-logged-${user.id}`)) {
+            logUserActivity(user.id, {
               type: "login",
               description: `${profile.displayName || profile.firstName + " " + profile.lastName} logged in`,
             })
-              .then(() => sessionStorage.setItem(`login-logged-${user.uid}`, "1"))
+              .then(() => sessionStorage.setItem(`login-logged-${user.id}`, "1"))
               .catch((error) => console.error("[v0] Failed to log login activity:", error))
           }
         } else {
           // Signed-in account without a trader profile (e.g. admin) - let the dashboard render.
           setIsAuthenticated(true)
-          setUserName(user.displayName || user.email || "")
+          setUserName(user.user_metadata?.full_name || user.user_metadata?.name || user.email || "")
         }
       } catch (error) {
         // Connection problem: show a retry screen instead of spinning forever.
@@ -200,7 +199,7 @@ export default function TradingDashboard() {
       case "sell":
         return <SellingView />
       case "kyc":
-        return <KycView />
+        return <KycView userId={userProfile?.uid || ""} />
       case "referrals":
         return <ReferralsView />
       case "support":

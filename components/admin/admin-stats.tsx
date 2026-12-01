@@ -1,8 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { collection, query, where, onSnapshot, getDocs, type Unsubscribe } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
 
 export function AdminStats() {
   const [stats, setStats] = useState({
@@ -17,75 +16,51 @@ export function AdminStats() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const unsubscribers: Unsubscribe[] = []
-
-    try {
-      // Real-time listeners for pending requests
-      const withdrawalsQuery = query(collection(db, "withdrawalRequests"), where("status", "==", "pending"))
-      const unsubWithdrawals = onSnapshot(withdrawalsQuery, (snapshot) => {
-        setStats((prev) => ({
-          ...prev,
-          pendingWithdrawals: snapshot.size,
-        }))
+    const supabase = getSupabaseClient()
+    let active = true
+    const load = async () => {
+      const [
+        { data: withdrawals, error: withdrawalsError },
+        { data: deposits, error: depositsError },
+        { data: kyc, error: kycError },
+        { data: profiles, error: profilesError },
+        { data: transactions, error: transactionsError },
+      ] = await Promise.all([
+        supabase.from("withdrawal_requests").select("id,status"),
+        supabase.from("deposit_requests").select("id,status"),
+        supabase.from("kyc_documents").select("status"),
+        supabase.from("profiles").select("balance"),
+        supabase.from("transactions").select("id"),
+      ])
+      const error = withdrawalsError || depositsError || kycError || profilesError || transactionsError
+      if (error) throw error
+      if (!active) return
+      setStats({
+        totalUsers: profiles.length,
+        totalBalance: profiles.reduce((sum, profile) => sum + Number(profile.balance || 0), 0),
+        pendingWithdrawals: withdrawals.filter((row) => row.status === "pending").length,
+        pendingDeposits: deposits.filter((row) => row.status === "pending").length,
+        totalTransactions: transactions.length,
+        approvedKYC: kyc.filter((row) => row.status === "approved").length,
+        pendingKYC: kyc.filter((row) => row.status === "pending").length,
       })
-      unsubscribers.push(unsubWithdrawals)
-
-      const depositsQuery = query(collection(db, "depositRequests"), where("status", "==", "pending"))
-      const unsubDeposits = onSnapshot(depositsQuery, (snapshot) => {
-        setStats((prev) => ({
-          ...prev,
-          pendingDeposits: snapshot.size,
-        }))
-      })
-      unsubscribers.push(unsubDeposits)
-
-      // Real-time listener for KYC documents
-      const kycQuery = query(collection(db, "kycDocuments"))
-      const unsubKYC = onSnapshot(kycQuery, (snapshot) => {
-        const approved = snapshot.docs.filter((d) => d.data().status === "approved").length
-        const pending = snapshot.docs.filter((d) => d.data().status === "pending").length
-        setStats((prev) => ({
-          ...prev,
-          approvedKYC: approved,
-          pendingKYC: pending,
-        }))
-      })
-      unsubscribers.push(unsubKYC)
-
-      // Load total users and balance once on mount
-      const usersQuery = query(collection(db, "users"))
-      getDocs(usersQuery).then((snapshot) => {
-        let totalUsers = 0
-        let totalBalance = 0
-        snapshot.forEach((doc) => {
-          const data = doc.data()
-          totalUsers++
-          totalBalance += data.balance || 0
-        })
-        setStats((prev) => ({
-          ...prev,
-          totalUsers,
-          totalBalance,
-        }))
-        setLoading(false)
-      })
-
-      // Real-time listener for total transactions
-      const txnQuery = query(collection(db, "transactions"))
-      const unsubTxn = onSnapshot(txnQuery, (snapshot) => {
-        setStats((prev) => ({
-          ...prev,
-          totalTransactions: snapshot.size,
-        }))
-      })
-      unsubscribers.push(unsubTxn)
-    } catch (error) {
-      console.error("[v0] Setup listeners error:", error)
       setLoading(false)
     }
-
+    void load().catch((error) => {
+      console.error("[admin] Stats load failed:", error)
+      if (active) setLoading(false)
+    })
+    const tables = ["withdrawal_requests", "deposit_requests", "kyc_documents", "profiles", "transactions"]
+    const channel = supabase.channel("admin-stats")
+    tables.forEach((table) => {
+      channel.on("postgres_changes", { event: "*", schema: "public", table }, () => {
+        void load().catch((error) => console.error("[admin] Stats refresh failed:", error))
+      })
+    })
+    channel.subscribe()
     return () => {
-      unsubscribers.forEach((unsub) => unsub())
+      active = false
+      void supabase.removeChannel(channel)
     }
   }, [])
 

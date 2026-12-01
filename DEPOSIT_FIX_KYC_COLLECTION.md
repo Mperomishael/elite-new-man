@@ -22,7 +22,7 @@
 - On submit, the system validates all required fields
 - Calls createDepositRequest which:
   - Generates unique requestId and transactionId
-  - Creates depositRequest document in Firebase
+  - Creates a row in the Supabase `deposit_requests` table
   - Creates corresponding transaction record with status "pending"
 - Transaction appears in user's transaction history immediately (pending status)
 - Admin reviews and approves/rejects from Deposits tab

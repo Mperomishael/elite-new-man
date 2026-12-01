@@ -1,16 +1,4 @@
-import {
-  collection,
-  addDoc,
-  onSnapshot,
-  query,
-  where,
-  orderBy,
-  limit,
-  doc,
-  updateDoc,
-  type Unsubscribe,
-} from "firebase/firestore"
-import { db } from "./firebase"
+import { getSupabaseClient } from "./supabase"
 
 export interface TradingNews {
   id: string
@@ -32,156 +20,113 @@ export interface UserNotification {
   description: string
   timestamp: string
   isRead: boolean
-  data?: any
+  data?: unknown
 }
 
-// Mock trading news data - In production, integrate real API
 const mockTradingNews = [
-  {
-    title: "Bitcoin Surges Past $45,000",
-    description: "Bitcoin reaches highest level in months amid market optimism",
-    source: "TradingView",
-    category: "crypto" as const,
-    symbol: "BTC",
-    changePercent: 5.2,
-  },
-  {
-    title: "US Dollar Weakens Against Euro",
-    description: "EUR/USD breaks above 1.10 level on inflation concerns",
-    source: "TradingView",
-    category: "forex" as const,
-    symbol: "EURUSD",
-    changePercent: 2.1,
-  },
-  {
-    title: "S&P 500 Reaches New High",
-    description: "Tech stocks lead gains as earnings season heats up",
-    source: "TradingView",
-    category: "stocks" as const,
-    symbol: "SPX",
-    changePercent: 1.8,
-  },
-  {
-    title: "Ethereum Breaks Resistance",
-    description: "ETH hits $3,000 on growing DeFi adoption",
-    source: "TradingView",
-    category: "crypto" as const,
-    symbol: "ETH",
-    changePercent: 4.5,
-  },
-  {
-    title: "Oil Prices Rally",
-    description: "Crude oil reaches $85/barrel on supply concerns",
-    source: "TradingView",
-    category: "market" as const,
-    symbol: "CL",
-    changePercent: 3.2,
-  },
+  { title: "Bitcoin Surges Past $45,000", description: "Bitcoin reaches highest level in months amid market optimism", source: "TradingView", category: "crypto" as const, symbol: "BTC", changePercent: 5.2 },
+  { title: "US Dollar Weakens Against Euro", description: "EUR/USD breaks above 1.10 level on inflation concerns", source: "TradingView", category: "forex" as const, symbol: "EURUSD", changePercent: 2.1 },
+  { title: "S&P 500 Reaches New High", description: "Tech stocks lead gains as earnings season heats up", source: "TradingView", category: "stocks" as const, symbol: "SPX", changePercent: 1.8 },
+  { title: "Ethereum Breaks Resistance", description: "ETH hits $3,000 on growing DeFi adoption", source: "TradingView", category: "crypto" as const, symbol: "ETH", changePercent: 4.5 },
+  { title: "Oil Prices Rally", description: "Crude oil reaches $85/barrel on supply concerns", source: "TradingView", category: "market" as const, symbol: "CL", changePercent: 3.2 },
 ]
 
-// Add trading news notification for user
+function notificationFromRow(row: Record<string, any>): TradingNews {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    source: row.source,
+    category: row.category,
+    timestamp: row.timestamp,
+    symbol: row.symbol || undefined,
+    changePercent: row.change_percent == null ? undefined : Number(row.change_percent),
+    isRead: row.is_read,
+  }
+}
+
 export async function addTradingNewsNotification(
   userId: string,
   news: Omit<TradingNews, "id" | "isRead" | "timestamp">,
 ): Promise<{ success: boolean; error?: string; notificationId?: string }> {
   try {
-    const notificationRef = await addDoc(collection(db, "users", userId, "notifications"), {
-      ...news,
-      timestamp: new Date().toISOString(),
-      isRead: false,
-    })
-
-    // Increment message count
+    const supabase = getSupabaseClient()
+    const { data, error } = await supabase.from("notifications").insert({
+      user_id: userId,
+      title: news.title,
+      description: news.description,
+      source: news.source,
+      category: news.category,
+      symbol: news.symbol,
+      change_percent: news.changePercent,
+      is_read: false,
+    }).select("id").single()
+    if (error) throw error
     await incrementMessageCount(userId)
-
-    return { success: true, notificationId: notificationRef.id }
-  } catch (error: any) {
-    console.error("[v0] Add trading news notification error:", error)
-    return { success: false, error: error.message }
+    return { success: true, notificationId: data.id }
+  } catch (error) {
+    console.error("[notifications] Insert failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to add notification." }
   }
 }
 
-// Mark notification as read
 export async function markNotificationAsRead(userId: string, notificationId: string): Promise<void> {
-  try {
-    const notificationRef = doc(db, "users", userId, "notifications", notificationId)
-    await updateDoc(notificationRef, { isRead: true })
-  } catch (error) {
-    console.error("[v0] Mark notification as read error:", error)
+  const { error } = await getSupabaseClient().from("notifications").update({ is_read: true }).eq("user_id", userId).eq("id", notificationId)
+  if (error) throw error
+}
+
+export function listenToNotifications(userId: string, callback: (notifications: TradingNews[]) => void) {
+  const supabase = getSupabaseClient()
+  const load = async () => {
+    const { data, error } = await supabase.from("notifications").select("*").eq("user_id", userId).order("timestamp", { ascending: false }).limit(50)
+    if (error) throw error
+    callback(data.map(notificationFromRow))
   }
-}
-
-// Get unread notifications count
-export function listenToNotifications(userId: string, callback: (notifications: TradingNews[]) => void): Unsubscribe {
-  const q = query(collection(db, "users", userId, "notifications"), orderBy("timestamp", "desc"), limit(50))
-  return onSnapshot(q, (snapshot) => {
-    const notifications: TradingNews[] = []
-    snapshot.forEach((doc) => {
-      notifications.push({ ...doc.data(), id: doc.id } as TradingNews)
-    })
-    callback(notifications)
+  const channel = supabase.channel(`notifications:${userId}`).on(
+    "postgres_changes",
+    { event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${userId}` },
+    () => { void load().catch((error) => console.error("[notifications] Realtime refresh failed:", error)) },
+  ).subscribe((status) => {
+    if (status === "SUBSCRIBED") void load().catch((error) => console.error("[notifications] Initial load failed:", error))
   })
+  return () => { void supabase.removeChannel(channel) }
 }
 
-// Get unread count
-export function listenToUnreadCount(userId: string, callback: (count: number) => void): Unsubscribe {
-  const q = query(collection(db, "users", userId, "notifications"), where("isRead", "==", false))
-  return onSnapshot(q, (snapshot) => {
-    callback(snapshot.size)
+export function listenToUnreadCount(userId: string, callback: (count: number) => void) {
+  const supabase = getSupabaseClient()
+  const load = async () => {
+    const { count, error } = await supabase.from("notifications").select("id", { count: "exact", head: true }).eq("user_id", userId).eq("is_read", false)
+    if (error) throw error
+    callback(count || 0)
+  }
+  const channel = supabase.channel(`unread-notifications:${userId}`).on(
+    "postgres_changes",
+    { event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${userId}` },
+    () => { void load().catch((error) => console.error("[notifications] Unread count refresh failed:", error)) },
+  ).subscribe((status) => {
+    if (status === "SUBSCRIBED") void load().catch((error) => console.error("[notifications] Unread count load failed:", error))
   })
+  return () => { void supabase.removeChannel(channel) }
 }
 
-// Increment message count
 export async function incrementMessageCount(userId: string): Promise<void> {
-  try {
-    const countRef = doc(db, "users", userId, "metadata", "messageCount")
-    await updateDoc(countRef, {
-      count: (await getMessageCount(userId)) + 1,
-      lastUpdated: new Date().toISOString(),
-    }).catch(async () => {
-      // If doc doesn't exist, create it
-      await updateDoc(countRef, {
-        count: 1,
-        lastUpdated: new Date().toISOString(),
-      })
-    })
-  } catch (error) {
-    console.error("[v0] Increment message count error:", error)
-  }
+  const { error } = await getSupabaseClient().rpc("increment_message_count", { p_user_id: userId })
+  if (error) throw error
 }
 
-// Get current message count
 export async function getMessageCount(userId: string): Promise<number> {
-  try {
-    const { getDoc } = await import("firebase/firestore")
-    const countRef = doc(db, "users", userId, "metadata", "messageCount")
-    const docSnap = await getDoc(countRef)
-    if (docSnap.exists()) {
-      return docSnap.data().count || 0
-    }
-    return 0
-  } catch (error) {
-    console.error("[v0] Get message count error:", error)
-    return 0
-  }
+  const { data, error } = await getSupabaseClient().from("user_metadata").select("message_count").eq("user_id", userId).maybeSingle()
+  if (error) throw error
+  return Number(data?.message_count || 0)
 }
 
-// Simulate real-time news feed
-export function startNewsFeed(userId: string): NodeJS.Timeout {
-  return setInterval(async () => {
-    const randomNews = mockTradingNews[Math.floor(Math.random() * mockTradingNews.length)]
-    await addTradingNewsNotification(userId, {
-      title: randomNews.title,
-      description: randomNews.description,
-      source: randomNews.source,
-      category: randomNews.category,
-      symbol: randomNews.symbol,
-      changePercent: randomNews.changePercent,
-      isRead: false,
-    })
-  }, 45000) // New news every 45 seconds
+export function startNewsFeed(userId: string): ReturnType<typeof setInterval> {
+  return setInterval(() => {
+    const news = mockTradingNews[Math.floor(Math.random() * mockTradingNews.length)]
+    void addTradingNewsNotification(userId, news).catch((error) => console.error("[news] Feed update failed:", error))
+  }, 45000)
 }
 
-export function stopNewsFeed(intervalId: NodeJS.Timeout): void {
+export function stopNewsFeed(intervalId: ReturnType<typeof setInterval>): void {
   clearInterval(intervalId)
 }

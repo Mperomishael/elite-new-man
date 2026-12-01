@@ -10,6 +10,12 @@
 This repository will stay in sync with your deployed chats on [v0.app](https://v0.app).
 Any changes you make to your deployed app will be automatically pushed to this repository from [v0.app](https://v0.app).
 
+## Supabase
+
+Create and configure the backend using [SUPABASE_SETUP.md](./SUPABASE_SETUP.md), then add the
+documented Supabase environment variables to Vercel. The database schema, RLS policies, storage
+policies, and RPCs are in `supabase/migrations`.
+
 ## Deployment
 
 Your project is live at:

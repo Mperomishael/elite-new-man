@@ -38,7 +38,7 @@
   - Full message history
   - Real-time message updates
   - Admin reply compose box
-  - Send/reply functionality with Firestore integration
+  - Send/reply functionality with Supabase integration
   - Timestamp on each message
   - Visual distinction between user and admin messages
 - **Multi-conversation Support**: Admins can switch between multiple customer conversations
@@ -59,11 +59,11 @@
 - **Confirmation Dialogs**: Delete actions require confirmation
 
 ## Technical Implementation
-- Firebase Firestore for real-time listeners and data persistence
+- Supabase Postgres, row-level security, and Realtime for data persistence and live updates
 - React hooks (useState, useEffect, useRef) for state management
 - Unsubscribe pattern for cleanup and preventing memory leaks
 - Auto-scroll functionality for chat interfaces
-- Timestamp conversions from Firestore Timestamps to readable dates
+- Timestamp conversions from database timestamps to readable dates
 
 ## Integration Points
 - Dashboard automatically passes userId and username to SupportView

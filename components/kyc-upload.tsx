@@ -5,8 +5,7 @@ import type React from "react"
 import { useState, useEffect } from "react"
 import { Upload, X, Check, Clock, AlertCircle } from "lucide-react"
 import { addKYCDocument } from "@/lib/auth-service"
-import { db } from "@/lib/firebase"
-import { collection, query, where, onSnapshot } from "firebase/firestore"
+import { getSupabaseClient } from "@/lib/supabase"
 
 interface KYCUploadProps {
   userId: string
@@ -17,6 +16,7 @@ interface KYCDocument {
   id?: string
   userId: string
   documentUrl: string
+  documentPath: string
   uploadedAt: number
   status: "pending" | "approved" | "rejected"
 }
@@ -31,19 +31,35 @@ export function KYCUpload({ userId, onUploadSuccess }: KYCUploadProps) {
 
   // Real-time listener for submitted documents
   useEffect(() => {
-    let unsubscribe: any = null
-    try {
-      const q = query(collection(db, "kycDocuments"), where("userId", "==", userId))
-      unsubscribe = onSnapshot(q, (querySnapshot) => {
-        const docs: KYCDocument[] = []
-        querySnapshot.forEach((d) => docs.push({ id: d.id, ...(d.data() as KYCDocument) }))
-        setSubmittedDocs(docs)
-      })
-    } catch (error) {
-      console.error("[v0] Load submitted documents error:", error)
+    const supabase = getSupabaseClient()
+    let active = true
+    const load = async () => {
+      const { data, error } = await supabase.from("kyc_documents").select("*").eq("user_id", userId).order("uploaded_at", { ascending: false })
+      if (error) throw error
+      const docs = await Promise.all(data.map(async (row) => {
+        const { data: signed, error: signedError } = await supabase.storage.from("kyc-documents").createSignedUrl(row.document_path, 3600)
+        if (signedError) throw signedError
+        return {
+          id: row.id,
+          userId: row.user_id,
+          documentPath: row.document_path,
+          documentUrl: signed.signedUrl,
+          uploadedAt: row.uploaded_at,
+          status: row.status,
+        } as KYCDocument
+      }))
+      if (active) setSubmittedDocs(docs)
     }
-
-    return () => unsubscribe && unsubscribe()
+    void load().catch((error) => console.error("[kyc] Document load failed:", error))
+    const channel = supabase.channel(`kyc-documents:${userId}`).on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "kyc_documents", filter: `user_id=eq.${userId}` },
+      () => { void load().catch((error) => console.error("[kyc] Realtime refresh failed:", error)) },
+    ).subscribe()
+    return () => {
+      active = false
+      void supabase.removeChannel(channel)
+    }
   }, [userId])
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -71,17 +87,6 @@ export function KYCUpload({ userId, onUploadSuccess }: KYCUploadProps) {
     setFiles(files.filter((_, i) => i !== index))
   }
 
-  const fileToDataUrl = (file: File) =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => {
-        const dataUrl = reader.result as string
-        resolve(dataUrl)
-      }
-      reader.onerror = () => reject(new Error("Failed to read file"))
-      reader.readAsDataURL(file)
-    })
-
   const handleUpload = async () => {
     if (files.length === 0) {
       setMessage("Please select at least one file")
@@ -96,8 +101,7 @@ export function KYCUpload({ userId, onUploadSuccess }: KYCUploadProps) {
     try {
       await Promise.all(
         files.map(async (file) => {
-          const dataUrl = await fileToDataUrl(file)
-          const result = await addKYCDocument(userId, dataUrl)
+          const result = await addKYCDocument(userId, file)
           if (!result.success) {
             throw new Error(result.error || "Failed to upload document")
           }

@@ -1,35 +1,16 @@
-// auth-service.ts
-import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  signOut,
-  updateProfile,
-  type User,
-} from "firebase/auth"
-import {
-  doc,
-  setDoc,
-  getDoc,
-  collection,
-  query,
-  orderBy,
-  where,
-  getDocs,
-  Timestamp,
-  onSnapshot,
-  type Unsubscribe,
-} from "firebase/firestore"
-import { auth, db } from "./firebase"
+import type { User, AuthChangeEvent } from "@supabase/supabase-js"
+import { getSupabaseClient } from "./supabase"
 
-export { auth }
+export type AuthUser = User
 
 export interface Transaction {
   id: string
+  userId: string
   type: "buy" | "sell" | "deposit" | "withdraw" | "transfer"
   amount: number
   currency: string
   status: "pending" | "completed" | "failed" | "rejected"
-  timestamp: any // Firestore Timestamp or Date
+  timestamp: string | Date | number
   description: string
   receiptUrl?: string
   walletAddress?: string
@@ -50,100 +31,121 @@ export interface UserProfile {
   profitBalance: number
   kycDocuments: string[]
   kycStatus: "not-started" | "pending" | "approved" | "rejected"
-  createdAt: Timestamp
+  createdAt: string
   displayName: string
   onboardingCompleted: boolean
 }
 
-/** The fields a person fills in when registering. */
 export type NewProfileInput = Pick<
   UserProfile,
   "firstName" | "lastName" | "username" | "email" | "phone" | "currency" | "country"
 > & { address?: string }
 
-// -------------------------
-// RELIABILITY HELPERS
-// (long-distance / weak / filtered networks)
-// -------------------------
+const PROFILE_COLUMNS = {
+  uid: "id",
+  firstName: "first_name",
+  lastName: "last_name",
+  username: "username",
+  email: "email",
+  phone: "phone",
+  currency: "currency",
+  country: "country",
+  address: "address",
+  balance: "balance",
+  profitBalance: "profit_balance",
+  kycDocuments: "kyc_documents",
+  kycStatus: "kyc_status",
+  createdAt: "created_at",
+  displayName: "display_name",
+  onboardingCompleted: "onboarding_completed",
+} as const
 
-const PENDING_PROFILE_KEY = "ebm-pending-profile"
+function profileFromRow(row: Record<string, any>): UserProfile {
+  return {
+    uid: row.id,
+    firstName: row.first_name || "",
+    lastName: row.last_name || "",
+    username: row.username || "",
+    email: row.email || "",
+    phone: row.phone || "",
+    currency: row.currency || "USD - US Dollar",
+    country: row.country || "",
+    address: row.address || "",
+    balance: Number(row.balance || 0),
+    profitBalance: Number(row.profit_balance || 0),
+    kycDocuments: row.kyc_documents || [],
+    kycStatus: row.kyc_status || "not-started",
+    createdAt: row.created_at,
+    displayName: row.display_name || "",
+    onboardingCompleted: Boolean(row.onboarding_completed),
+  }
+}
 
-/** True for errors caused by the connection (not by wrong input / permissions). */
-export function isConnectionError(error: any): boolean {
-  const code = String(error?.code || "")
-  const msg = String(error?.message || "").toLowerCase()
-  return (
-    code === "auth/network-request-failed" ||
-    code === "auth/timeout" ||
-    code === "auth/internal-error" ||
-    code === "unavailable" ||
-    code === "firestore/unavailable" ||
-    code === "deadline-exceeded" ||
-    code === "firestore/deadline-exceeded" ||
-    code === "cancelled" ||
-    msg.includes("client is offline") ||
-    msg.includes("network") ||
-    msg.includes("failed to fetch")
+function profileToRow(profile: Partial<UserProfile>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(profile)
+      .filter(([key, value]) => key in PROFILE_COLUMNS && value !== undefined)
+      .map(([key, value]) => [PROFILE_COLUMNS[key as keyof typeof PROFILE_COLUMNS], value]),
   )
 }
 
-/** Retries an operation a few times, but only when the failure is a connection problem. */
-async function withRetry<T>(fn: () => Promise<T>, attempts = 3, baseDelayMs = 900): Promise<T> {
-  let lastError: any
-  for (let i = 0; i < attempts; i++) {
-    try {
-      return await fn()
-    } catch (error: any) {
-      lastError = error
-      if (!isConnectionError(error) || i === attempts - 1) throw error
-      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (i + 1)))
-    }
-  }
-  throw lastError
+function profileUpdateToRow(profile: Partial<UserProfile>): Record<string, unknown> {
+  const allowed = new Set(["firstName", "lastName", "username", "phone", "currency", "country", "address", "displayName", "onboardingCompleted"])
+  return Object.fromEntries(
+    Object.entries(profile)
+      .filter(([key, value]) => allowed.has(key) && value !== undefined)
+      .map(([key, value]) => [PROFILE_COLUMNS[key as keyof typeof PROFILE_COLUMNS], value]),
+  )
 }
 
-/** Turns Firebase error codes into messages a normal person can act on. */
-export function getFriendlyAuthError(error: any, fallback = "Something went wrong. Please try again."): string {
-  const code = String(error?.code || "")
+const PENDING_PROFILE_KEY = "ebm-pending-profile"
 
+export function isConnectionError(error: unknown): boolean {
+  const value = error as { code?: string; message?: string }
+  const message = String(value?.message || "").toLowerCase()
+  return (
+    value?.code === "fetch_failed" ||
+    value?.code === "network_error" ||
+    message.includes("network") ||
+    message.includes("failed to fetch") ||
+    message.includes("timeout")
+  )
+}
+
+export function getFriendlyAuthError(error: unknown, fallback = "Something went wrong. Please try again."): string {
+  const value = error as { code?: string; message?: string }
   if (isConnectionError(error)) {
-    return "We couldn't reach the server. Please check your internet connection and try again. If you are using a VPN or a restricted Wi-Fi, switch to mobile data or another network."
+    return "We couldn't reach the server. Please check your internet connection and try again."
   }
 
-  switch (code) {
-    case "auth/invalid-credential":
-    case "auth/invalid-login-credentials":
-    case "auth/user-not-found":
-    case "auth/wrong-password":
+  switch (value?.code) {
+    case "invalid_credentials":
       return "Incorrect email or password. Please check them and try again."
-    case "auth/invalid-email":
-      return "Invalid email address."
-    case "auth/user-disabled":
-      return "This account has been disabled. Please contact support."
-    case "auth/too-many-requests":
-      return "Too many attempts. Please wait a few minutes, or use 'Forgot password' to reset it."
-    case "auth/email-already-in-use":
+    case "email_not_confirmed":
+      return "Please confirm your email address before signing in."
+    case "user_already_exists":
       return "This email is already registered. Please sign in."
-    case "auth/weak-password":
+    case "weak_password":
       return "Password too weak. Use at least 6 characters."
-    case "auth/operation-not-allowed":
-      return "Email sign-in is currently unavailable. Please contact support."
-    case "auth/requires-recent-login":
-      return "Please sign in again and retry."
-    case "permission-denied":
-    case "firestore/permission-denied":
-      return "Database permission error. Please contact support."
+    case "over_email_send_rate_limit":
+      return "Too many attempts. Please wait a few minutes before trying again."
     default:
-      return fallback
+      return value?.message || fallback
   }
 }
 
-function savePendingProfile(input: NewProfileInput) {
-  try {
-    localStorage.setItem(PENDING_PROFILE_KEY, JSON.stringify({ ...input, email: input.email.toLowerCase() }))
-  } catch {
-    /* storage unavailable (private mode / in-app browser) - safe to ignore */
-  }
+export function subscribeToAuthChanges(callback: (user: AuthUser | null, event: AuthChangeEvent) => void) {
+  const { data } = getSupabaseClient().auth.onAuthStateChange((event, session) => {
+    if (event === "TOKEN_REFRESHED") return
+    callback(session?.user ?? null, event)
+  })
+  return () => data.subscription.unsubscribe()
+}
+
+export async function getCurrentUser(): Promise<AuthUser | null> {
+  const { data, error } = await getSupabaseClient().auth.getUser()
+  if (error) throw error
+  return data.user
 }
 
 function readPendingProfile(email?: string | null): Partial<NewProfileInput> | null {
@@ -159,75 +161,56 @@ function readPendingProfile(email?: string | null): Partial<NewProfileInput> | n
 }
 
 function clearPendingProfile() {
-  try {
-    localStorage.removeItem(PENDING_PROFILE_KEY)
-  } catch {
-    /* ignore */
-  }
+  localStorage.removeItem(PENDING_PROFILE_KEY)
 }
 
-// -------------------------
-// USER PROFILE
-// -------------------------
-
-export async function createUserProfile(user: User, profileData: NewProfileInput) {
-  // Regular users always start with 0 balance
-  const userProfile: UserProfile = {
-    uid: user.uid,
-    ...profileData,
+export async function createUserProfile(user: AuthUser, profileData: NewProfileInput): Promise<UserProfile> {
+  const fullName = `${profileData.firstName} ${profileData.lastName}`.trim()
+  const row = {
+    id: user.id,
+    ...profileToRow(profileData),
+    display_name: fullName,
     balance: 0,
-    profitBalance: 0,
-    kycDocuments: [],
-    kycStatus: "not-started",
-    createdAt: Timestamp.now(),
-    displayName: `${profileData.firstName} ${profileData.lastName}`.trim(),
-    onboardingCompleted: false,
+    profit_balance: 0,
+    kyc_documents: [],
+    kyc_status: "not-started",
+    onboarding_completed: false,
   }
-
-  await withRetry(() => setDoc(doc(db, "users", user.uid), userProfile))
-  return userProfile
+  const { data, error } = await getSupabaseClient().from("profiles").upsert(row, { onConflict: "id", ignoreDuplicates: true }).select().maybeSingle()
+  if (error) throw error
+  if (data) return profileFromRow(data)
+  const existing = await getUserProfile(user.id)
+  if (!existing) throw new Error("Profile creation did not return a profile.")
+  return existing
 }
 
-/**
- * Reads a profile. Returns null ONLY when the document truly does not exist.
- * Connection problems are retried and then thrown, so callers can tell
- * "no profile" apart from "couldn't reach the server".
- */
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
-  const snap = await withRetry(() => getDoc(doc(db, "users", uid)))
-  return snap.exists() ? (snap.data() as UserProfile) : null
+  const { data, error } = await getSupabaseClient().from("profiles").select("*").eq("id", uid).maybeSingle()
+  if (error) throw error
+  return data ? profileFromRow(data) : null
 }
 
-/**
- * Returns the user's profile, creating it if the account exists in Firebase Auth but its profile
- * was never written (this happens when a sign-up is interrupted by a bad connection).
- * It never overwrites an existing profile: it only creates one after a successful read that
- * confirmed the document does not exist.
- */
-export async function ensureUserProfile(user: User): Promise<UserProfile> {
-  const existing = await getUserProfile(user.uid)
+export async function ensureUserProfile(user: AuthUser): Promise<UserProfile> {
+  const existing = await getUserProfile(user.id)
   if (existing) return existing
 
   const pending = readPendingProfile(user.email)
-  const nameParts = (user.displayName || "").trim().split(/\s+/).filter(Boolean)
+  const metadataName = String(user.user_metadata?.full_name || user.user_metadata?.name || "").trim()
+  const nameParts = metadataName.split(/\s+/).filter(Boolean)
   const emailName = user.email?.split("@")[0] || ""
-
-  const created = await createUserProfile(user, {
+  const profile = await createUserProfile(user, {
     firstName: pending?.firstName ?? nameParts[0] ?? emailName ?? "User",
     lastName: pending?.lastName ?? nameParts.slice(1).join(" "),
-    username: pending?.username ?? (emailName || user.uid.slice(0, 8)),
+    username: pending?.username ?? emailName ?? user.id.slice(0, 8),
     email: user.email || pending?.email || "",
-    phone: pending?.phone ?? user.phoneNumber ?? "",
+    phone: pending?.phone ?? user.phone ?? "",
     currency: pending?.currency ?? "USD - US Dollar",
     country: pending?.country ?? "",
+    address: pending?.address,
   })
   clearPendingProfile()
-  return created
+  return profile
 }
-
-// -------------------------
-// AUTHENTICATION
-// -------------------------
 
 export async function signUpWithEmail(
   email: string,
@@ -235,254 +218,261 @@ export async function signUpWithEmail(
   profileData: Omit<NewProfileInput, "email">,
 ) {
   const cleanEmail = email.trim().toLowerCase()
-
   try {
-    let user: User
+    localStorage.setItem(PENDING_PROFILE_KEY, JSON.stringify({ ...profileData, email: cleanEmail }))
+    const { data, error } = await getSupabaseClient().auth.signUp({
+      email: cleanEmail,
+      password,
+      options: { data: { ...profileData, full_name: `${profileData.firstName} ${profileData.lastName}`.trim() } },
+    })
+    if (error) throw error
+    if (!data.user) throw new Error("Supabase did not return the new user.")
 
-    try {
-      const cred = await withRetry(() => createUserWithEmailAndPassword(auth, cleanEmail, password))
-      user = cred.user
-    } catch (error: any) {
-      if (error?.code !== "auth/email-already-in-use") throw error
-
-      // The email exists. If an earlier attempt created the login but the profile write failed
-      // (weak connection), finish the job. If it is a complete account, tell them to sign in.
-      let existingUser: User
-      try {
-        existingUser = (await withRetry(() => signInWithEmailAndPassword(auth, cleanEmail, password))).user
-      } catch {
-        throw error // different password -> genuinely someone else's account
-      }
-      const existingProfile = await getUserProfile(existingUser.uid)
-      if (existingProfile) {
-        await signOut(auth).catch(() => {})
-        return { success: false, error: "This email is already registered. Please sign in." }
-      }
-      user = existingUser
+    let userProfile: UserProfile | null = null
+    if (data.session) {
+      userProfile = await ensureUserProfile(data.user)
+      clearPendingProfile()
     }
-
-    // Display name is cosmetic - never let it fail the sign-up.
-    updateProfile(user, { displayName: `${profileData.firstName} ${profileData.lastName}`.trim() }).catch(() => {})
-
-    // Keep the form data until the profile is safely stored, so it can be recovered at next login.
-    const input: NewProfileInput = { ...profileData, email: cleanEmail }
-    savePendingProfile(input)
-
-    let userProfile: UserProfile
-    try {
-      userProfile = await createUserProfile(user, input)
-    } catch (profileError: any) {
-      console.error("[auth] Profile write failed after account creation:", profileError?.code, profileError?.message)
-      return {
-        success: false,
-        error: isConnectionError(profileError)
-          ? "Your account was created but the connection dropped before setup finished. Please log in with your email and password to complete it."
-          : getFriendlyAuthError(profileError, "Account created but profile setup failed. Please log in to complete it."),
-      }
-    }
-
-    clearPendingProfile()
-    return { success: true, user, userProfile }
-  } catch (error: any) {
-    console.error("[auth] Sign up error code:", error?.code)
-    console.error("[auth] Sign up error message:", error?.message)
-    return { success: false, error: getFriendlyAuthError(error, error?.message || "Sign up failed") }
+    return { success: true, user: data.user, userProfile }
+  } catch (error) {
+    console.error("[auth] Sign up failed:", error)
+    return { success: false, error: getFriendlyAuthError(error, "Sign up failed.") }
   }
 }
 
 export async function signInWithEmail(email: string, password: string) {
   try {
-    const cred = await withRetry(() => signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password))
-    const user = cred.user
-
-    // Creates the profile if a previous sign-up was interrupted; never overwrites an existing one.
-    const profile = await ensureUserProfile(user)
-
-    return { success: true, user, userProfile: profile }
-  } catch (error: any) {
-    console.error("[auth] Sign in error:", error?.code, error?.message)
+    const { data, error } = await getSupabaseClient().auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password,
+    })
+    if (error) throw error
+    const userProfile = await ensureUserProfile(data.user)
+    return { success: true, user: data.user, userProfile }
+  } catch (error) {
+    console.error("[auth] Sign in failed:", error)
     return { success: false, error: getFriendlyAuthError(error, "Login failed. Please try again.") }
   }
 }
 
+export async function sendPasswordReset(email: string) {
+  const { error } = await getSupabaseClient().auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+    redirectTo: `${window.location.origin}/auth/login`,
+  })
+  if (error) throw error
+}
+
 export async function signOutUser() {
-  try {
-    await signOut(auth)
-    return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Sign out error:", error)
+  const { error } = await getSupabaseClient().auth.signOut()
+  if (error) {
+    console.error("[auth] Sign out failed:", error)
     return { success: false, error: error.message }
+  }
+  return { success: true }
+}
+
+export async function updateUserProfile(uid: string, updates: Partial<UserProfile>) {
+  try {
+    const update = profileUpdateToRow(updates)
+    if (Object.keys(update).length === 0) throw new Error("No editable profile details were provided.")
+    const { error } = await getSupabaseClient().from("profiles").update(update).eq("id", uid)
+    if (error) throw error
+    return { success: true }
+  } catch (error) {
+    console.error("[profile] Update failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to update profile." }
   }
 }
 
-// -------------------------
-// BALANCE & TRANSACTIONS
-// -------------------------
+export async function updateUserBalance(_uid: string, _newBalance: number) {
+  return { success: false, error: "Balances may only be changed through an approved transaction." }
+}
 
-export async function updateUserBalance(uid: string, newBalance: number) {
+export async function addTransaction(uid: string, transaction: Omit<Transaction, "id" | "userId">) {
   try {
-    await setDoc(doc(db, "users", uid), { balance: newBalance }, { merge: true })
-    return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Update balance error:", error)
-    return { success: false, error: error.message }
+    const row = {
+      user_id: uid,
+      type: transaction.type,
+      amount: transaction.amount,
+      currency: transaction.currency,
+      status: transaction.status,
+      timestamp: transaction.timestamp || new Date().toISOString(),
+      description: transaction.description,
+      receipt_url: transaction.receiptUrl,
+      wallet_address: transaction.walletAddress,
+      proof_screenshot: transaction.proofScreenshot,
+    }
+    const { data, error } = await getSupabaseClient().from("transactions").insert(row).select().single()
+    if (error) throw error
+    return { success: true, transaction: transactionFromRow(data) }
+  } catch (error) {
+    console.error("[transactions] Insert failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to save transaction." }
   }
 }
 
-export async function addTransaction(uid: string, transaction: Omit<Transaction, "id">) {
-  try {
-    const transactionId = `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-    const txnData: Transaction = { id: transactionId, ...transaction }
-    await setDoc(doc(db, "users", uid, "transactions", transactionId), txnData)
-    return { success: true, transaction: txnData }
-  } catch (error: any) {
-    console.error("[v0] Add transaction error:", error)
-    return { success: false, error: error.message }
+function transactionFromRow(row: Record<string, any>): Transaction {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    type: row.type,
+    amount: Number(row.amount),
+    currency: row.currency,
+    status: row.status,
+    timestamp: row.timestamp,
+    description: row.description || "",
+    receiptUrl: row.receipt_url || undefined,
+    walletAddress: row.wallet_address || undefined,
+    proofScreenshot: row.proof_screenshot || undefined,
   }
 }
 
 export async function getUserTransactions(uid: string): Promise<Transaction[]> {
-  try {
-    const txnRef = collection(db, "users", uid, "transactions")
-    const q = query(txnRef, orderBy("timestamp", "desc"))
-    const snap = await getDocs(q)
-    return snap.docs.map((d) => d.data() as Transaction)
-  } catch (error) {
-    console.error("[v0] Get transactions error:", error)
-    return []
-  }
+  const { data, error } = await getSupabaseClient().from("transactions").select("*").eq("user_id", uid).order("timestamp", { ascending: false })
+  if (error) throw error
+  return data.map(transactionFromRow)
 }
 
-// Real-time listener for user transactions
-export function listenToUserTransactions(uid: string, callback: (transactions: Transaction[]) => void): Unsubscribe {
-  const txnRef = collection(db, "users", uid, "transactions")
-  const q = query(txnRef, orderBy("timestamp", "desc"))
-  return onSnapshot(
-    q,
-    (snap) => {
+export function listenToUserTransactions(uid: string, callback: (transactions: Transaction[]) => void) {
+  const supabase = getSupabaseClient()
+  const channel = supabase
+    .channel(`transactions:${uid}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "transactions", filter: `user_id=eq.${uid}` }, async () => {
       try {
-        const transactions = snap.docs.map((d) => d.data() as Transaction)
-        callback(transactions)
+        callback(await getUserTransactions(uid))
       } catch (error) {
-        console.error("[v0] Error processing transactions:", error)
-        callback([])
+        console.error("[transactions] Realtime refresh failed:", error)
       }
-    },
-    (error) => {
-      console.error("[v0] Transaction listener error:", error)
-      callback([])
-    }
-  )
+    })
+    .subscribe((status) => {
+      if (status === "SUBSCRIBED") {
+        getUserTransactions(uid).then(callback).catch((error) => console.error("[transactions] Initial load failed:", error))
+      }
+    })
+  return () => { void supabase.removeChannel(channel) }
 }
 
-// -------------------------
-// PROFILE UPDATES
-// -------------------------
-
-export async function updateUserProfile(uid: string, updates: Partial<UserProfile>) {
-  try {
-    await setDoc(doc(db, "users", uid), updates, { merge: true })
-    return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Update profile error:", error)
-    return { success: false, error: error.message }
-  }
+export async function executeTrade(type: "buy" | "sell", amount: number, currency: string, description: string) {
+  const { data, error } = await getSupabaseClient().rpc("execute_trade", {
+    p_type: type,
+    p_amount: amount,
+    p_currency: currency,
+    p_description: description,
+  })
+  if (error) throw error
+  return data as { balance: number; transaction_id: string }
 }
 
-// Add KYC documents
-export async function addKYCDocument(uid: string, documentUrl: string) {
+export async function addKYCDocument(uid: string, file: File) {
   try {
+    const supabase = getSupabaseClient()
+    const { data: authData } = await supabase.auth.getUser()
+    if (authData.user?.id !== uid) throw new Error("You can only upload documents to your own account.")
+    const path = `${uid}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`
+    const { error: uploadError } = await supabase.storage.from("kyc-documents").upload(path, file, {
+      contentType: file.type,
+      upsert: false,
+    })
+    if (uploadError) throw uploadError
+
     const profile = await getUserProfile(uid)
-    if (!profile) return { success: false, error: "User not found" }
-
-    const updatedDocs = [...(profile.kycDocuments || []), documentUrl]
-    await setDoc(doc(db, "users", uid), { kycDocuments: updatedDocs }, { merge: true })
-
-    // Also create a record in the kycDocuments collection for admin review
-    const kycId = `KYC-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-    await setDoc(doc(db, "kycDocuments", kycId), {
-      id: kycId,
-      userId: uid,
+    if (!profile) throw new Error("User profile not found.")
+    const { error } = await supabase.from("kyc_documents").insert({
+      user_id: uid,
       username: profile.displayName || profile.username || profile.email,
-      documentUrl,
-      uploadedAt: Timestamp.now().toMillis(),
+      document_path: path,
+      uploaded_at: Date.now(),
       status: "pending",
     })
-
+    if (error) {
+      await supabase.storage.from("kyc-documents").remove([path])
+      throw error
+    }
     return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Add KYC document error:", error)
-    return { success: false, error: error.message }
+  } catch (error) {
+    console.error("[kyc] Upload failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to upload document." }
   }
 }
-
-// Update both main and profit balances
-export async function updateUserBalances(uid: string, mainBalance?: number, profitBalance?: number) {
-  try {
-    const updateData: any = {}
-    if (mainBalance !== undefined) updateData.balance = mainBalance
-    if (profitBalance !== undefined) updateData.profitBalance = profitBalance
-    await setDoc(doc(db, "users", uid), updateData, { merge: true })
-    return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Update balances error:", error)
-    return { success: false, error: error.message }
-  }
-}
-// -------------------------
-// ACTIVITY LOGGING
-// -------------------------
 
 export interface Activity {
   id?: string
   userId: string
   username: string
-  type:
-    | "login"
-    | "logout"
-    | "deposit"
-    | "deposit_approved"
-    | "withdraw"
-    | "withdrawal_approved"
-    | "trade"
-    | "kyc_submission"
-    | "kyc_approved"
-    | "balance_change"
-    | "profile_update"
+  type: string
   description: string
   amount?: number
   previousValue?: number | string
   newValue?: number | string
-  timestamp: Timestamp
+  timestamp: string
 }
 
-// Log user activity
-export async function logUserActivity(uid: string, activity: Omit<Activity, "id" | "userId" | "timestamp" | "username">) {
+export async function logUserActivity(
+  uid: string,
+  activity: Omit<Activity, "id" | "userId" | "timestamp" | "username">,
+) {
   try {
     const profile = await getUserProfile(uid)
-    if (!profile) return { success: false, error: "User not found" }
-
-    const activityId = `ACT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-    await setDoc(doc(db, "activities", activityId), {
-      id: activityId,
-      userId: uid,
+    if (!profile) return { success: false, error: "User not found." }
+    const { error } = await getSupabaseClient().from("activities").insert({
+      user_id: uid,
       username: profile.displayName || profile.username || profile.email,
-      ...activity,
-      timestamp: Timestamp.now(),
+      type: activity.type,
+      description: activity.description,
+      amount: activity.amount,
+      previous_value: activity.previousValue,
+      new_value: activity.newValue,
     })
-
+    if (error) throw error
     return { success: true }
-  } catch (error: any) {
-    console.error("[v0] Log activity error:", error)
-    return { success: false, error: error.message }
+  } catch (error) {
+    console.error("[activity] Insert failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to log activity." }
   }
 }
 
-// Listen to user activities in real-time
-export function listenToUserActivities(uid: string, callback: (activities: Activity[]) => void): Unsubscribe {
-  const q = query(collection(db, "activities"), where("userId", "==", uid), orderBy("timestamp", "desc"))
-  return onSnapshot(q, (snap) => {
-    const activities = snap.docs.map((d) => d.data() as Activity)
-    callback(activities)
+export function listenToUserActivities(uid: string, callback: (activities: Activity[]) => void) {
+  const supabase = getSupabaseClient()
+  const load = async () => {
+    const { data, error } = await supabase.from("activities").select("*").eq("user_id", uid).order("created_at", { ascending: false }).limit(100)
+    if (error) throw error
+    callback(data.map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      username: row.username,
+      type: row.type,
+      description: row.description,
+      amount: row.amount,
+      previousValue: row.previous_value,
+      newValue: row.new_value,
+      timestamp: row.created_at,
+    })))
+  }
+  const channel = supabase.channel(`activities:${uid}`).on(
+    "postgres_changes",
+    { event: "*", schema: "public", table: "activities", filter: `user_id=eq.${uid}` },
+    () => { void load().catch((error) => console.error("[activity] Realtime refresh failed:", error)) },
+  ).subscribe((status) => {
+    if (status === "SUBSCRIBED") void load().catch((error) => console.error("[activity] Initial load failed:", error))
   })
+  return () => { void supabase.removeChannel(channel) }
+}
+
+export async function updateUserBalances(uid: string, balance?: number, profitBalance?: number) {
+  try {
+    const { data: { session }, error: sessionError } = await getSupabaseClient().auth.getSession()
+    if (sessionError) throw sessionError
+    if (!session) throw new Error("You are not signed in.")
+    const response = await fetch("/api/admin/balances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ uid, balance, profitBalance }),
+    })
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error || "Failed to update balances.")
+    return { success: true }
+  } catch (error) {
+    console.error("[admin] Balance update failed:", error)
+    return { success: false, error: error instanceof Error ? error.message : "Failed to update balances." }
+  }
 }

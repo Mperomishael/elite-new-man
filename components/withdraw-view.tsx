@@ -2,7 +2,7 @@
 import { useState, useMemo, useEffect } from "react"
 import { Wallet, Check, AlertCircle } from "lucide-react"
 import { createWithdrawalRequest } from "@/lib/admin-service"
-import { auth } from "@/lib/firebase"
+import { getCurrentUser } from "@/lib/auth-service"
 import { logUserActivity } from "@/lib/auth-service"
 import { BANKS } from "@/lib/bank"
 
@@ -43,10 +43,11 @@ export function WithdrawView({ userId = "", username = "", availableBalance = 0 
 
   useEffect(() => {
     if (!userId) {
-      const currentUser = auth.currentUser
-      if (currentUser) {
-        console.log("[v0] Using current user ID:", currentUser.uid)
-      }
+      getCurrentUser()
+        .then((currentUser) => {
+          if (currentUser) console.log("[withdrawal] Current user:", currentUser.id)
+        })
+        .catch((error) => console.error("[withdrawal] User lookup failed:", error))
     }
   }, [userId])
 
@@ -87,7 +88,7 @@ export function WithdrawView({ userId = "", username = "", availableBalance = 0 
 
       const currency = withdrawMethod === "crypto" ? selectedCrypto : "BANK"
 
-      const currentUser = auth.currentUser
+      const currentUser = await getCurrentUser()
       if (!currentUser) {
         setErrorMessage("User not authenticated")
         setIsLoading(false)
@@ -95,20 +96,20 @@ export function WithdrawView({ userId = "", username = "", availableBalance = 0 
       }
 
       console.log("[v0] Submitting withdrawal:", {
-        userId: currentUser.uid,
+        userId: currentUser.id,
         username,
         parsedAmount,
         currency,
         destination,
       })
 
-      const result = await createWithdrawalRequest(currentUser.uid, username, parsedAmount, currency, destination)
+      const result = await createWithdrawalRequest(currentUser.id, username, parsedAmount, currency, destination)
 
       console.log("[v0] Withdrawal result:", result)
 
       if (result?.success) {
         try {
-          await logUserActivity(currentUser.uid, {
+          await logUserActivity(currentUser.id, {
             type: "withdraw",
             description: `Withdrawal request submitted via ${withdrawMethod === "crypto" ? selectedCrypto : "Bank Transfer"}`,
             amount: parsedAmount,

@@ -1,8 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { onSnapshot, collection, query, where, type Unsubscribe } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
 import { approveWithdrawal, type WithdrawalRequest } from "@/lib/admin-service"
 import { getUserProfile } from "@/lib/auth-service"
 import { Button } from "@/components/ui/button"
@@ -17,27 +16,39 @@ export function WithdrawalRequests({ adminId }: WithdrawalRequestsProps) {
   const [processing, setProcessing] = useState<string | null>(null)
 
   useEffect(() => {
-    let unsubscribe: Unsubscribe | null = null
-
-    try {
-      const q = query(collection(db, "withdrawalRequests"), where("status", "==", "pending"))
-      unsubscribe = onSnapshot(q, (snapshot) => {
-        const requestsList: WithdrawalRequest[] = []
-        snapshot.forEach((doc) => {
-          requestsList.push(doc.data() as WithdrawalRequest)
-        })
-        setRequests(requestsList)
+    const supabase = getSupabaseClient()
+    let active = true
+    const load = async () => {
+      const { data, error } = await supabase.from("withdrawal_requests").select("*").eq("status", "pending").order("requested_at", { ascending: false })
+      if (error) throw error
+      if (active) {
+        setRequests(data.map((row) => ({
+          id: row.id,
+          userId: row.user_id || "",
+          username: row.username,
+          amount: Number(row.amount),
+          crypto: row.crypto,
+          walletAddress: row.wallet_address,
+          status: row.status,
+          requestedAt: row.requested_at,
+          processedAt: row.processed_at || undefined,
+          processedBy: row.processed_by || undefined,
+        })))
         setLoading(false)
-      })
-    } catch (error) {
-      console.error("[v0] Error setting up withdrawal listener:", error)
-      setLoading(false)
-    }
-
-    return () => {
-      if (unsubscribe) {
-        unsubscribe()
       }
+    }
+    void load().catch((error) => {
+      console.error("[withdrawal] Request load failed:", error)
+      if (active) setLoading(false)
+    })
+    const channel = supabase.channel("admin-withdrawal-requests").on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "withdrawal_requests" },
+      () => { void load().catch((error) => console.error("[withdrawal] Realtime refresh failed:", error)) },
+    ).subscribe()
+    return () => {
+      active = false
+      void supabase.removeChannel(channel)
     }
   }, [])
 

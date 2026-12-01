@@ -123,12 +123,15 @@ export default function SignUpPage() {
         country: formData.country || "United States",
       })
 
-      if (result.success) {
+      if (result.success && result.userProfile) {
         setShowSuccessMessage(true)
         setMessage({ type: "success", text: "Account created successfully! Redirecting to dashboard..." })
         setTimeout(() => {
           router.push("/dashboard")
         }, 1500)
+      } else if (result.success) {
+        setShowSuccessMessage(true)
+        setMessage({ type: "success", text: "Account created. Check your email to confirm your address, then sign in." })
       } else {
         let errorMessage = result.error || "Sign up failed. Please try again."
         
@@ -146,12 +149,7 @@ export default function SignUpPage() {
       }
     } catch (error: any) {
       console.error("[v0] Auth error:", error)
-      let errorMessage = "An unexpected error occurred. Please try again."
-      
-      if (error.message?.includes("Firebase")) {
-        errorMessage = "Firebase connection error. Check your internet connection."
-      }
-      
+      const errorMessage = error.message || "An unexpected error occurred. Please try again."
       setMessage({ type: "error", text: errorMessage })
     } finally {
       setIsLoading(false)

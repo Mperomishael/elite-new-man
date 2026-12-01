@@ -2,10 +2,10 @@
 
 import { useState, useEffect } from "react"
 import { TrendingUp, TrendingDown, Eye, Check, MoreVertical } from "lucide-react"
-import { auth, db } from "@/lib/firebase"
-import { doc, onSnapshot, collection, query, where, orderBy, limit, onSnapshot as firestoreOnSnapshot } from "firebase/firestore"
+import { getCurrentUser, getUserProfile } from "@/lib/auth-service"
+import { getSupabaseClient } from "@/lib/supabase"
 
-import type { AppView } from "@/lib/views"
+import type { AppView } from "@/lib/view"
 
 interface Transaction {
   id: string
@@ -58,51 +58,66 @@ export function DashboardView({ userName, onNavigate }: DashboardViewProps) {
     }
   }, [])
   useEffect(() => {
-    const user = auth.currentUser
-    if (!user) return
-
-    const docRef = doc(db, "users", user.uid)
-    const unsubscribe = onSnapshot(docRef, (docSnap: any) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data()
-        setBalance(data.balance || 0)
-        setProfitBalance(data.profitBalance || 0)
-        setSelectedCurrency(data.currency || "USD")
-        setKycStatus(data.kycStatus || "pending")
-      }
-    })
-
-    return () => unsubscribe()
+    let active = true
+    let channel: ReturnType<ReturnType<typeof getSupabaseClient>["channel"]> | undefined
+    const load = async () => {
+      const user = await getCurrentUser()
+      if (!user || !active) return
+      const profile = await getUserProfile(user.id)
+      if (!profile || !active) return
+      setBalance(profile.balance)
+      setProfitBalance(profile.profitBalance)
+      setSelectedCurrency(profile.currency || "USD")
+      setKycStatus(profile.kycStatus || "pending")
+      channel = getSupabaseClient().channel(`dashboard-profile:${user.id}`).on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${user.id}` },
+        (payload) => {
+          setBalance(Number(payload.new.balance || 0))
+          setProfitBalance(Number(payload.new.profit_balance || 0))
+          setSelectedCurrency(payload.new.currency || "USD")
+          setKycStatus(payload.new.kyc_status || "pending")
+        },
+      ).subscribe()
+    }
+    void load().catch((error) => console.error("[dashboard] Profile load failed:", error))
+    return () => {
+      active = false
+      if (channel) void getSupabaseClient().removeChannel(channel)
+    }
   }, [])
 
-  // Load recent transactions from Firestore
+  // Load recent transactions and keep the latest rows synchronized.
   useEffect(() => {
-    const user = auth.currentUser
-    if (!user) return
-
-    try {
-      const transactionsRef = collection(db, "transactions")
-      const q = query(
-        transactionsRef,
-        where("userId", "==", user.uid),
-        orderBy("timestamp", "desc"),
-        limit(5)
-      )
-
-      const unsubscribe = firestoreOnSnapshot(q, (snapshot) => {
-        const txs: Transaction[] = []
-        snapshot.forEach((doc) => {
-          txs.push({
-            id: doc.id,
-            ...doc.data(),
-          } as Transaction)
-        })
-        setTransactions(txs)
+    const supabase = getSupabaseClient()
+    let active = true
+    let channel: ReturnType<typeof supabase.channel> | undefined
+    const load = async (userId: string) => {
+      const { data, error } = await supabase.from("transactions").select("*").eq("user_id", userId).order("timestamp", { ascending: false }).limit(5)
+      if (error) throw error
+      if (active) setTransactions(data.map((row) => ({
+        id: row.id,
+        userId: row.user_id,
+        type: row.type,
+        amount: Number(row.amount),
+        description: row.description,
+        status: row.status,
+        timestamp: new Date(row.timestamp).getTime(),
+      })))
+    }
+    void getCurrentUser().then((user) => {
+      if (!user || !active) return
+      channel = supabase.channel(`dashboard-transactions:${user.id}`).on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "transactions", filter: `user_id=eq.${user.id}` },
+        () => { void load(user.id).catch((error) => console.error("[dashboard] Transaction refresh failed:", error)) },
+      ).subscribe((status) => {
+        if (status === "SUBSCRIBED") void load(user.id).catch((error) => console.error("[dashboard] Transaction load failed:", error))
       })
-
-      return () => unsubscribe()
-    } catch (error) {
-      console.log("[v0] Error loading transactions:", error)
+    }).catch((error) => console.error("[dashboard] User lookup failed:", error))
+    return () => {
+      active = false
+      if (channel) void supabase.removeChannel(channel)
     }
   }, [])
 

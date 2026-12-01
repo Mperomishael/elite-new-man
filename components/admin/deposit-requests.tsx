@@ -1,9 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { onSnapshot, collection, query, where, type Unsubscribe } from "firebase/firestore"
-import { db } from "@/lib/firebase"
-import { approveDeposit, rejectDeposit, type DepositRequest } from "@/lib/admin-service"
+import { approveDeposit, rejectDeposit, listenToDepositRequests, type DepositRequest } from "@/lib/admin-service"
 import { Button } from "@/components/ui/button"
 import { AlertCircle, Check, X } from "lucide-react"
 
@@ -19,28 +17,11 @@ export function DepositRequests({ adminId }: DepositRequestsProps) {
   const [selectedProof, setSelectedProof] = useState<string | null>(null)
 
   useEffect(() => {
-    let unsubscribe: Unsubscribe | null = null
-
-    try {
-      const q = query(collection(db, "depositRequests"), where("status", "==", "pending"))
-      unsubscribe = onSnapshot(q, (snapshot) => {
-        const requestsList: DepositRequest[] = []
-        snapshot.forEach((doc) => {
-          requestsList.push({ ...doc.data(), id: doc.id } as DepositRequest)
-        })
-        setRequests(requestsList)
-        setLoading(false)
-      })
-    } catch (err) {
-      console.error("[v0] Error setting up deposit listener:", err)
+    const unsubscribe = listenToDepositRequests((deposits) => {
+      setRequests(deposits.filter((deposit) => deposit.status === "pending"))
       setLoading(false)
-    }
-
-    return () => {
-      if (unsubscribe) {
-        unsubscribe()
-      }
-    }
+    })
+    return unsubscribe
   }, [])
 
   const handleApprove = async (request: DepositRequest) => {

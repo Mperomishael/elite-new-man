@@ -1,8 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { collection, getDocs, query, where, updateDoc, doc } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
 import { Settings, CheckCircle2, AlertCircle, Loader2, UserCheck } from "lucide-react"
 import type { UserProfile } from "@/lib/auth-service"
 
@@ -25,8 +24,27 @@ export function SetupControls({ adminId }: { adminId: string }) {
     try {
       setLoading(true)
       // Get all users
-      const usersSnapshot = await getDocs(collection(db, "users"))
-      const allUsers = usersSnapshot.docs.map((d) => ({ id: d.id, ...d.data() } as UserProfile & { id: string }))
+      const { data, error } = await getSupabaseClient().from("profiles").select("*")
+      if (error) throw error
+      const allUsers = data.map((row) => ({
+        id: row.id,
+        uid: row.id,
+        firstName: row.first_name,
+        lastName: row.last_name,
+        username: row.username,
+        email: row.email,
+        phone: row.phone,
+        currency: row.currency,
+        country: row.country,
+        address: row.address || "",
+        balance: Number(row.balance),
+        profitBalance: Number(row.profit_balance),
+        kycDocuments: row.kyc_documents || [],
+        kycStatus: row.kyc_status,
+        createdAt: row.created_at,
+        displayName: row.display_name,
+        onboardingCompleted: row.onboarding_completed,
+      } as UserProfile & { id: string }))
 
       const completed = allUsers.filter((u) => u.onboardingCompleted).length
       const pending = allUsers.filter((u) => !u.onboardingCompleted).length
@@ -50,16 +68,16 @@ export function SetupControls({ adminId }: { adminId: string }) {
     setActionLoading(userId)
     try {
       // Get user's current profile
-      const userDoc = await getDocs(query(collection(db, "users"), where("uid", "==", userId)))
-      if (userDoc.empty) {
+      if (!pendingUsers.some((user) => user.uid === userId)) {
         setMessage({ type: "error", text: "User not found" })
         return
       }
-
-      const userRef = doc(db, "users", userDoc.docs[0].id)
-      await updateDoc(userRef, {
-        onboardingCompleted: true,
-      })
+      const { data, error } = await getSupabaseClient().from("profiles").update({ onboarding_completed: true }).eq("id", userId).select("id").maybeSingle()
+      if (error) throw error
+      if (!data) {
+        setMessage({ type: "error", text: "User not found" })
+        return
+      }
 
       setMessage({ type: "success", text: `Onboarding marked complete for ${userName}` })
       setPendingUsers((prev) => prev.filter((u) => u.id !== userId))

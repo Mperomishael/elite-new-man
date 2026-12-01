@@ -2,9 +2,8 @@
 
 import { useState, useEffect } from "react"
 import { Users, Copy, Share2, Gift } from "lucide-react"
-import { collection, query, where, getDocs } from "firebase/firestore"
-import { db } from "@/lib/firebase"
-import { auth } from "@/lib/firebase"
+import { getCurrentUser } from "@/lib/auth-service"
+import { getSupabaseClient } from "@/lib/supabase"
 
 interface Referral {
   id: string
@@ -23,7 +22,7 @@ export function ReferralsView() {
   const [totalEarnings, setTotalEarnings] = useState(0)
   const [copied, setCopied] = useState(false)
 
-  const referralCode = auth.currentUser?.uid?.substring(0, 8).toUpperCase() || "UST2025"
+  const [referralCode, setReferralCode] = useState("UST2025")
   const referralLink = `https://Elite Block Market.online/ref/${referralCode}`
 
   useEffect(() => {
@@ -32,19 +31,22 @@ export function ReferralsView() {
 
   const loadReferrals = async () => {
     try {
-      if (!auth.currentUser) return
-
-      const q = query(collection(db, "referrals"), where("referrerId", "==", auth.currentUser.uid))
-      const querySnapshot = await getDocs(q)
-
-      const referralsData: Referral[] = []
-      let totalEarn = 0
-
-      querySnapshot.forEach((doc) => {
-        const data = doc.data() as Referral
-        referralsData.push(data)
-        totalEarn += data.earnings || 0
-      })
+      const user = await getCurrentUser()
+      if (!user) return
+      setReferralCode(user.id.substring(0, 8).toUpperCase())
+      const { data, error } = await getSupabaseClient().from("referrals").select("*").eq("referrer_id", user.id)
+      if (error) throw error
+      const referralsData = data.map((row) => ({
+        id: row.id,
+        referrerId: row.referrer_id,
+        referredUserId: row.referred_user_id || "",
+        referredUsername: row.referred_username,
+        referredEmail: row.referred_email,
+        referralDate: row.referral_date,
+        status: row.status,
+        earnings: Number(row.earnings),
+      })) as Referral[]
+      const totalEarn = referralsData.reduce((sum, referral) => sum + (referral.earnings || 0), 0)
 
       setReferrals(referralsData)
       setTotalEarnings(totalEarn)

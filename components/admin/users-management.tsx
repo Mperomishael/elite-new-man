@@ -1,8 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { collection, getDocs } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
 import { updateUserBalances, updateUserProfile } from "@/lib/auth-service"
 import { deleteUserAccount } from "@/lib/admin-service"
 import { isAdminEmail } from "@/lib/admin-emails"
@@ -53,29 +52,26 @@ export function UsersManagement() {
   const loadUsers = async () => {
     try {
       setError(null)
-      const usersSnapshot = await getDocs(collection(db, "users"))
-      const usersData: UserProfile[] = []
-      usersSnapshot.forEach((doc) => {
-        const data = doc.data()
-        if (data && data.uid) {
-          usersData.push({
-            uid: data.uid || "",
-            firstName: data.firstName || "",
-            lastName: data.lastName || "",
-            username: data.username || "",
-            email: data.email || "",
-            phone: data.phone || "",
-            currency: data.currency || "USD",
-            country: data.country || "",
-            balance: data.balance || 0,
-            profitBalance: data.profitBalance || 0,
-            kycDocuments: data.kycDocuments || [],
-            kycStatus: data.kycStatus || "pending",
-            createdAt: data.createdAt || "",
-            displayName: data.displayName || "",
-          } as UserProfile)
-        }
-      })
+      const { data, error } = await getSupabaseClient().from("profiles").select("*").order("created_at", { ascending: false })
+      if (error) throw error
+      const usersData = data.map((row) => ({
+        uid: row.id,
+        firstName: row.first_name,
+        lastName: row.last_name,
+        username: row.username,
+        email: row.email,
+        phone: row.phone,
+        currency: row.currency,
+        country: row.country,
+        address: row.address || "",
+        balance: Number(row.balance),
+        profitBalance: Number(row.profit_balance),
+        kycDocuments: row.kyc_documents || [],
+        kycStatus: row.kyc_status,
+        createdAt: row.created_at,
+        displayName: row.display_name,
+        onboardingCompleted: row.onboarding_completed,
+      })) as UserProfile[]
       setUsers(usersData)
     } catch (err: any) {
       console.error("[v0] Load users error:", err)
@@ -96,7 +92,8 @@ export function UsersManagement() {
 
     try {
       setError(null)
-      const result = await updateUserProfile(editingUser.uid, editForm)
+      const { balance: _balance, profitBalance: _profitBalance, ...profileUpdates } = editForm
+      const result = await updateUserProfile(editingUser.uid, profileUpdates)
       if (result.success) {
         setUsers(users.map((u) => (u.uid === editingUser.uid ? { ...u, ...editForm } : u)))
         setEditingUser(null)
@@ -210,12 +207,7 @@ export function UsersManagement() {
           <div>
             <label className="text-sm text-slate-400 mb-2 block">Main Balance</label>
             <div className="space-y-2">
-              <input
-                type="number"
-                value={editForm.balance || 0}
-                onChange={(e) => setEditForm({ ...editForm, balance: Number(e.target.value) })}
-                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white"
-              />
+              <p className="text-white">${Number(editingUser.balance || 0).toLocaleString()}</p>
               <div className="flex gap-2">
                 <div className="flex-1 flex gap-2">
                   <input
@@ -249,12 +241,7 @@ export function UsersManagement() {
           <div>
             <label className="text-sm text-slate-400 mb-2 block">Profit Balance</label>
             <div className="space-y-2">
-              <input
-                type="number"
-                value={editForm.profitBalance || 0}
-                onChange={(e) => setEditForm({ ...editForm, profitBalance: Number(e.target.value) })}
-                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white"
-              />
+              <p className="text-white">${Number(editingUser.profitBalance || 0).toLocaleString()}</p>
               <div className="flex gap-2">
                 <div className="flex-1 flex gap-2">
                   <input
@@ -287,15 +274,7 @@ export function UsersManagement() {
 
           <div>
             <label className="text-sm text-slate-400 mb-2 block">KYC Status</label>
-            <select
-              value={editForm.kycStatus || "pending"}
-              onChange={(e) => setEditForm({ ...editForm, kycStatus: e.target.value as any })}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white"
-            >
-              <option value="pending">Pending</option>
-              <option value="approved">Approved</option>
-              <option value="rejected">Rejected</option>
-            </select>
+            <p className="text-white capitalize">{editingUser.kycStatus}</p>
           </div>
 
           <div className="flex gap-2">

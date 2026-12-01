@@ -272,7 +272,7 @@ export function ActivityPanel({ userId, maxItems = 10, onSignOut }: ActivityPane
                   )}
 
                   <p className="text-xs text-neutral-500 mt-2">
-                    {activity.timestamp?.toDate?.()?.toLocaleString?.() ?? new Date().toLocaleString()}
+                    {new Date(activity.timestamp).toLocaleString()}
                   </p>
                 </div>
 

@@ -1,8 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { collection, getDocs } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
 
 interface Transaction {
   id: string
@@ -25,25 +24,23 @@ export function TransactionsManagement() {
 
   const loadTransactions = async () => {
     try {
-      const usersSnapshot = await getDocs(collection(db, "users"))
-      const allTransactions: Transaction[] = []
-
-      for (const userDoc of usersSnapshot.docs) {
-        const userData = userDoc.data()
-        const transactionsSnapshot = await getDocs(collection(db, "users", userDoc.id, "transactions"))
-
-        transactionsSnapshot.forEach((transDoc) => {
-          const transData = transDoc.data()
-          allTransactions.push({
-            ...transData,
-            userId: userDoc.id,
-            username: userData.username || "Unknown",
-          } as Transaction)
-        })
-      }
-
-      // Sort by timestamp descending
-      allTransactions.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      const supabase = getSupabaseClient()
+      const [{ data: transactions, error: transactionsError }, { data: profiles, error: profilesError }] = await Promise.all([
+        supabase.from("transactions").select("*").order("timestamp", { ascending: false }),
+        supabase.from("profiles").select("id, username"),
+      ])
+      if (transactionsError) throw transactionsError
+      if (profilesError) throw profilesError
+      const usernames = new Map(profiles.map((profile) => [profile.id, profile.username]))
+      const allTransactions = transactions.map((row) => ({
+        id: row.id,
+        userId: row.user_id,
+        username: usernames.get(row.user_id) || "Unknown",
+        type: row.type,
+        amount: Number(row.amount),
+        status: row.status,
+        timestamp: row.timestamp,
+      }))
       setTransactions(allTransactions)
     } catch (error) {
       console.error("[v0] Load transactions error:", error)

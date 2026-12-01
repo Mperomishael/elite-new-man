@@ -2,8 +2,7 @@
 
 import { Mail, Send, MessageSquare, Clock, MessageCircle, Loader, Phone } from "lucide-react"
 import { useState, useEffect, useRef } from "react"
-import { collection, query, where, onSnapshot, addDoc, Timestamp, type Unsubscribe } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
 import { getAdminWalletSettings } from "@/lib/admin-service"
 
 interface Message {
@@ -44,41 +43,38 @@ export function SupportView({ userId, username }: SupportViewProps) {
   }, [])
 
   useEffect(() => {
-    let unsubscribe: Unsubscribe | null = null
-
     if (userId) {
-      try {
-        const q = query(
-          collection(db, "supportMessages"),
-          where("userId", "==", userId)
-        )
-        unsubscribe = onSnapshot(q, (snapshot) => {
-          const msgs: Message[] = []
-          snapshot.forEach((doc) => {
-            const data = doc.data()
-            msgs.push({
-              id: doc.id,
-              userId: data.userId,
-              username: data.username,
-              message: data.message,
-              timestamp: data.timestamp?.toMillis?.() || data.timestamp || Date.now(),
-              isAdminReply: data.isAdminReply || false,
-            })
-          })
-          msgs.sort((a, b) => a.timestamp - b.timestamp)
-          setMessages(msgs)
-          setLoading(false)
-        })
-      } catch (err) {
-        console.error("[v0] Error loading messages:", err)
+      const supabase = getSupabaseClient()
+      let active = true
+      const load = async () => {
+        const { data, error } = await supabase.from("support_messages").select("*").eq("user_id", userId).order("timestamp")
+        if (error) throw error
+        if (!active) return
+        setMessages(data.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          username: row.username,
+          message: row.message,
+          timestamp: new Date(row.timestamp).getTime(),
+          isAdminReply: row.is_admin_reply,
+        })))
         setLoading(false)
+      }
+      void load().catch((error) => {
+        console.error("[support] Message load failed:", error)
+        if (active) setLoading(false)
+      })
+      const channel = supabase.channel(`support-messages:${userId}`).on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "support_messages", filter: `user_id=eq.${userId}` },
+        () => { void load().catch((error) => console.error("[support] Realtime refresh failed:", error)) },
+      ).subscribe()
+      return () => {
+        active = false
+        void supabase.removeChannel(channel)
       }
     } else {
       setLoading(false)
-    }
-
-    return () => {
-      if (unsubscribe) unsubscribe()
     }
   }, [userId])
 
@@ -94,14 +90,14 @@ export function SupportView({ userId, username }: SupportViewProps) {
 
     setSending(true)
     try {
-      await addDoc(collection(db, "supportMessages"), {
-        userId,
+      const { error } = await getSupabaseClient().from("support_messages").insert({
+        user_id: userId,
         username,
         message: newMessage,
-        timestamp: Timestamp.now(),
-        isAdminReply: false,
+        is_admin_reply: false,
         subject: subject || "General Inquiry",
       })
+      if (error) throw error
       setNewMessage("")
       setSubject("")
     } catch (err) {

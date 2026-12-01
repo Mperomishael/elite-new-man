@@ -1,80 +1,53 @@
 import { NextResponse } from "next/server"
-import { AdminNotConfiguredError, getAdminAuth, getAdminDb } from "@/lib/firebase-admin"
+import { getSupabaseAdmin, SupabaseAdminNotConfiguredError, verifyAdminRequest } from "@/lib/supabase-server"
 import { isAdminEmail } from "@/lib/admin-emails"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-// Collections holding a user's personal data, keyed by a `userId` field.
-// depositRequests / withdrawalRequests are deliberately NOT deleted: they are financial records
-// the business may need for audit and reconciliation.
-const PERSONAL_COLLECTIONS = ["kycDocuments", "activities", "supportMessages"]
-
-function json(body: Record<string, unknown>, status = 200) {
-  return NextResponse.json(body, { status })
-}
-
 export async function POST(request: Request) {
   try {
-    // 1) Verify the caller is a signed-in, verified admin.
-    const header = request.headers.get("authorization") || ""
-    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : ""
-    if (!token) return json({ success: false, error: "Not signed in." }, 401)
-
-    const adminAuth = getAdminAuth()
-    let caller
-    try {
-      caller = await adminAuth.verifyIdToken(token)
-    } catch {
-      return json({ success: false, error: "Your session expired. Please sign in again." }, 401)
+    const authorization = await verifyAdminRequest(request)
+    if ("error" in authorization) {
+      return NextResponse.json({ success: false, error: authorization.error }, { status: authorization.status })
     }
 
-    if (!caller.email || caller.email_verified !== true || !isAdminEmail(caller.email)) {
-      return json({ success: false, error: "You are not authorised to delete accounts." }, 403)
-    }
-
-    // 2) Validate the request.
     const body = await request.json().catch(() => null)
     const uid = typeof body?.uid === "string" ? body.uid.trim() : ""
-    if (!uid || uid.length > 128) return json({ success: false, error: "Missing user id." }, 400)
-    if (uid === caller.uid) return json({ success: false, error: "You cannot delete your own admin account." }, 400)
-
-    // 3) Never delete another admin.
-    let targetEmail: string | undefined
-    try {
-      targetEmail = (await adminAuth.getUser(uid)).email
-    } catch (error: any) {
-      if (error?.code !== "auth/user-not-found") throw error
-      // No login record - still clean up leftover Firestore data below.
+    if (!uid || uid.length > 128) {
+      return NextResponse.json({ success: false, error: "Missing user id." }, { status: 400 })
     }
-    if (isAdminEmail(targetEmail)) {
-      return json({ success: false, error: "Admin accounts cannot be deleted from here." }, 400)
+    if (uid === authorization.user.id) {
+      return NextResponse.json({ success: false, error: "You cannot delete your own admin account." }, { status: 400 })
     }
 
-    // 4) Remove the login first so the person can no longer sign in, then their data.
-    try {
-      await adminAuth.deleteUser(uid)
-    } catch (error: any) {
-      if (error?.code !== "auth/user-not-found") throw error
+    const supabase = getSupabaseAdmin()
+    const { data, error: lookupError } = await supabase.auth.admin.getUserById(uid)
+    if (lookupError || !data.user) {
+      return NextResponse.json({ success: false, error: "User account not found." }, { status: 404 })
+    }
+    if (isAdminEmail(data.user.email)) {
+      return NextResponse.json({ success: false, error: "Admin accounts cannot be deleted from here." }, { status: 400 })
     }
 
-    const db = getAdminDb()
-    // Profile + all subcollections (transactions, ...)
-    await db.recursiveDelete(db.doc(`users/${uid}`))
-
-    const writer = db.bulkWriter()
-    for (const name of PERSONAL_COLLECTIONS) {
-      const snap = await db.collection(name).where("userId", "==", uid).get()
-      snap.forEach((d) => writer.delete(d.ref))
+    for (const bucket of ["kyc-documents", "deposit-proofs"]) {
+      while (true) {
+        const { data: files, error: listError } = await supabase.storage.from(bucket).list(uid, { limit: 100 })
+        if (listError) throw listError
+        if (files.length === 0) break
+        const { error: deleteFilesError } = await supabase.storage.from(bucket).remove(files.map((file) => `${uid}/${file.name}`))
+        if (deleteFilesError) throw deleteFilesError
+      }
     }
-    await writer.close()
 
-    return json({ success: true })
-  } catch (error: any) {
-    if (error instanceof AdminNotConfiguredError) {
-      return json({ success: false, code: "admin-not-configured", error: error.message }, 500)
+    const { error } = await supabase.auth.admin.deleteUser(uid)
+    if (error) throw error
+    return NextResponse.json({ success: true })
+  } catch (error) {
+    if (error instanceof SupabaseAdminNotConfiguredError) {
+      return NextResponse.json({ success: false, code: "supabase-admin-not-configured", error: error.message }, { status: 500 })
     }
-    console.error("[admin/delete-user] error:", error)
-    return json({ success: false, error: error?.message || "Failed to delete the account." }, 500)
+    console.error("[admin/delete-user] Failed:", error)
+    return NextResponse.json({ success: false, error: "Failed to delete the account." }, { status: 500 })
   }
 }

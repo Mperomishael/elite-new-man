@@ -1,6 +1,6 @@
 // admin-emails.ts
 // Single source of truth for approved admin emails.
-// Kept in its own file (no Firebase client imports) so the server API routes can use it too.
+// Kept separate so both the client UI and server API routes use the same allowlist.
 // Admin accounts must sign in with a verified Google account that matches one of these.
 export const ADMIN_EMAILS = [
   "empiredigitalsworldwide@gmail.com",

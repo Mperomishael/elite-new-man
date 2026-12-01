@@ -1,10 +1,9 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { collection, query, where, getDocs, onSnapshot, doc, setDoc } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
+import { reviewKYCDocument } from "@/lib/admin-service"
 import { FileText, Download, Eye } from "lucide-react"
-import { logUserActivity } from "@/lib/auth-service"
 
 interface KYCDocumentsProps {
   userId?: string
@@ -15,6 +14,7 @@ interface KYCDocument {
   userId: string
   username: string
   documentUrl: string
+  documentPath: string
   uploadedAt: number
   status: "pending" | "approved" | "rejected"
 }
@@ -25,27 +25,44 @@ export function KYCDocuments({ userId }: KYCDocumentsProps) {
   const [selectedDoc, setSelectedDoc] = useState<KYCDocument | null>(null)
 
   useEffect(() => {
-    // Use real-time listener so admin sees uploads and status changes live
-    let unsubscribe: any = null
-    try {
-      let q
-      if (userId) {
-        q = query(collection(db, "kycDocuments"), where("userId", "==", userId))
-      } else {
-        q = query(collection(db, "kycDocuments"))
-      }
-      unsubscribe = onSnapshot(q, (querySnapshot) => {
-        const docs: KYCDocument[] = []
-        querySnapshot.forEach((d) => docs.push({ id: d.id, ...(d.data() as KYCDocument) }))
+    const supabase = getSupabaseClient()
+    let active = true
+    const load = async () => {
+      let request = supabase.from("kyc_documents").select("*").order("uploaded_at", { ascending: false })
+      if (userId) request = request.eq("user_id", userId)
+      const { data, error } = await request
+      if (error) throw error
+      const docs = await Promise.all(data.map(async (row) => {
+        const { data: signed, error: signedError } = await supabase.storage.from("kyc-documents").createSignedUrl(row.document_path, 3600)
+        if (signedError) throw signedError
+        return {
+          id: row.id,
+          userId: row.user_id,
+          username: row.username,
+          documentPath: row.document_path,
+          documentUrl: signed.signedUrl,
+          uploadedAt: row.uploaded_at,
+          status: row.status,
+        } as KYCDocument
+      }))
+      if (active) {
         setDocuments(docs)
         setLoading(false)
-      })
-    } catch (error) {
-      console.error("[v0] Load KYC documents error:", error)
-      setLoading(false)
+      }
     }
-
-    return () => unsubscribe && unsubscribe()
+    void load().catch((error) => {
+      console.error("[kyc] Document load failed:", error)
+      if (active) setLoading(false)
+    })
+    const channel = supabase.channel("admin-kyc-documents").on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "kyc_documents" },
+      () => { void load().catch((error) => console.error("[kyc] Realtime refresh failed:", error)) },
+    ).subscribe()
+    return () => {
+      active = false
+      void supabase.removeChannel(channel)
+    }
   }, [userId])
 
   const loadDocuments = async () => {
@@ -63,15 +80,7 @@ export function KYCDocuments({ userId }: KYCDocumentsProps) {
   if (selectedDoc) {
     const handleReview = async (status: "approved" | "rejected") => {
       try {
-        // update kycDocuments entry
-        await setDoc(doc(db, "kycDocuments", selectedDoc.id), { status }, { merge: true })
-        // update user's profile kycStatus
-        await setDoc(doc(db, "users", selectedDoc.userId), { kycStatus: status }, { merge: true })
-        // log activity
-        await logUserActivity(selectedDoc.userId, {
-          type: "kyc_approved",
-          description: `KYC verification ${status === "approved" ? "approved" : "rejected"}`,
-        })
+        await reviewKYCDocument(selectedDoc.id || "", status, "admin")
         setSelectedDoc({ ...selectedDoc, status })
       } catch (error) {
         console.error("[v0] Review KYC doc error:", error)

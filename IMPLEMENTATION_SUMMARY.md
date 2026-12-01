@@ -15,7 +15,7 @@ Implemented a complete transaction management system with receipt tracking and a
 - **Receipt Viewing**: Added ability to toggle receipt image display for each transaction
 - **Real-time Updates**: Uses `listenToUserTransactions` listener for live updates
 - **Better Status Display**: Color-coded badges for transaction status (emerald/yellow/red)
-- **Timestamp Handling**: Properly converts Firestore Timestamps to readable dates
+- **Timestamp Handling**: Converts database timestamps to readable dates
 - **UI Improvements**: Added receipt buttons that show/hide transaction proof images
 
 ### 3. **Deposit Request Function Enhanced** (`lib/admin-service.ts`)
@@ -46,7 +46,7 @@ Implemented a complete transaction management system with receipt tracking and a
 1. **User Makes Deposit**
    - User uploads receipt screenshot via DepositView
    - `createDepositRequest()` called with screenshot
-   - Deposit request created in Firestore
+   - Deposit request created in Supabase
    - Transaction created with status="pending" and receiptUrl stored
 
 2. **User Views Transactions**
@@ -76,7 +76,7 @@ Implemented a complete transaction management system with receipt tracking and a
 ✅ **Clear Status Indicators** - Color-coded badges for all status types
 ✅ **Error Handling** - Fallback images and error messages
 ✅ **Sample Data** - Users get sample transactions for better UX
-✅ **Timestamp Conversion** - Proper handling of Firestore Timestamps
+✅ **Timestamp Conversion** - Proper handling of database timestamps
 
 ## Files Modified
 

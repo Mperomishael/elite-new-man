@@ -5,7 +5,7 @@ import {
   TrendingUp, TrendingDown, FileCheck, Users, Mail,
   Settings, LogOut, Repeat, ScrollText,
 } from "lucide-react"
-import type { AppView } from "@/lib/views"
+import type { AppView } from "@/lib/view"
 
 interface SideMenuProps {
   isOpen: boolean

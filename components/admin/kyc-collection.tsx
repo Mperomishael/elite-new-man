@@ -1,8 +1,8 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { collection, query, onSnapshot, doc, updateDoc, deleteDoc, type Unsubscribe } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { getSupabaseClient } from "@/lib/supabase"
+import { deleteKYCDocument, reviewKYCDocument } from "@/lib/admin-service"
 import { Eye, Check, X, Clock, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
@@ -11,6 +11,7 @@ interface KYCDocument {
   userId: string
   username: string
   documentUrl: string
+  documentPath: string
   uploadedAt: number
   status: "pending" | "approved" | "rejected"
   documentType?: string
@@ -32,50 +33,47 @@ export function KYCCollection({ adminId }: KYCCollectionProps) {
   const [filterStatus, setFilterStatus] = useState<"all" | "pending" | "approved" | "rejected">("pending")
 
   useEffect(() => {
-    let unsubscribe: Unsubscribe | null = null
-
-    try {
-      const q = query(collection(db, "kycDocuments"))
-      unsubscribe = onSnapshot(q, async (snapshot) => {
-        const docs: KYCDocument[] = []
-        for (const docSnap of snapshot.docs) {
-          const docData = docSnap.data() as any
-          
-          try {
-            // Get user profile to get username
-            const userRef = doc(db, "users", docData.userId)
-            const userSnap = await (await import("firebase/firestore")).getDoc(userRef)
-            const username = userSnap.exists() ? (userSnap.data() as any).username || "Unknown" : "Unknown"
-
-            docs.push({
-              id: docSnap.id,
-              username,
-              ...docData,
-              uploadedAt: docData.uploadedAt?.toMillis?.() || docData.uploadedAt || Date.now(),
-            } as KYCDocument)
-          } catch (err) {
-            console.error("[v0] Error fetching username:", err)
-            docs.push({
-              id: docSnap.id,
-              username: "Unknown",
-              ...docData,
-              uploadedAt: docData.uploadedAt?.toMillis?.() || docData.uploadedAt || Date.now(),
-            } as KYCDocument)
-          }
-        }
-
-        // Sort by most recent first
-        docs.sort((a, b) => b.uploadedAt - a.uploadedAt)
-        setDocuments(docs)
-        setLoading(false)
-      })
-    } catch (err) {
-      console.error("[v0] Error setting up KYC listener:", err)
+    const supabase = getSupabaseClient()
+    let active = true
+    const load = async () => {
+      const { data, error } = await supabase.from("kyc_documents").select("*").order("uploaded_at", { ascending: false })
+      if (error) throw error
+      const docs = await Promise.all(data.map(async (row) => {
+        const { data: signed, error: signedError } = await supabase.storage.from("kyc-documents").createSignedUrl(row.document_path, 3600)
+        if (signedError) throw signedError
+        return {
+          id: row.id,
+          userId: row.user_id,
+          username: row.username,
+          documentPath: row.document_path,
+          documentUrl: signed.signedUrl,
+          uploadedAt: row.uploaded_at,
+          status: row.status,
+          documentType: row.document_path.split(".").pop(),
+          approvedBy: row.approved_by,
+          approvedAt: row.approved_at,
+          rejectionReason: row.rejection_reason,
+        } as KYCDocument
+      }))
+      if (!active) return
+      setDocuments(docs)
       setLoading(false)
     }
-
+    void load().catch((error) => {
+      console.error("[kyc] Admin document load failed:", error)
+      if (active) {
+        setError("Failed to load KYC documents. Check your admin access.")
+        setLoading(false)
+      }
+    })
+    const channel = supabase.channel("admin-kyc-collection").on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "kyc_documents" },
+      () => { void load().catch((error) => console.error("[kyc] Realtime refresh failed:", error)) },
+    ).subscribe()
     return () => {
-      if (unsubscribe) unsubscribe()
+      active = false
+      void supabase.removeChannel(channel)
     }
   }, [])
 
@@ -84,18 +82,7 @@ export function KYCCollection({ adminId }: KYCCollectionProps) {
     setError(null)
 
     try {
-      const docRef = doc(db, "kycDocuments", doc.id)
-      await updateDoc(docRef, {
-        status: "approved",
-        approvedBy: adminId,
-        approvedAt: Date.now(),
-      })
-
-      // Update user KYC status if all documents are approved
-      const userRef = doc(db, "users", doc.userId)
-      await updateDoc(userRef, {
-        kycStatus: "approved",
-      })
+      await reviewKYCDocument(doc.id, "approved", adminId)
 
       console.log("[v0] KYC document approved")
     } catch (err: any) {
@@ -111,19 +98,7 @@ export function KYCCollection({ adminId }: KYCCollectionProps) {
     setError(null)
 
     try {
-      const docRef = doc(db, "kycDocuments", document.id)
-      await updateDoc(docRef, {
-        status: "rejected",
-        approvedBy: adminId,
-        approvedAt: Date.now(),
-        rejectionReason: reason,
-      })
-
-      // Update user KYC status to rejected
-      const userRef = doc(db, "users", document.userId)
-      await updateDoc(userRef, {
-        kycStatus: "rejected",
-      })
+      await reviewKYCDocument(document.id, "rejected", adminId, reason)
 
       setSelectedDoc(null)
     } catch (err: any) {
@@ -143,8 +118,7 @@ export function KYCCollection({ adminId }: KYCCollectionProps) {
     setError(null)
 
     try {
-      const docRef = doc(db, "kycDocuments", document.id)
-      await deleteDoc(docRef)
+      await deleteKYCDocument(document.id, document.documentPath)
       setSelectedDoc(null)
     } catch (err: any) {
       console.error("[v0] Error deleting document:", err)
