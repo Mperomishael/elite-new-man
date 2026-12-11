@@ -7,8 +7,76 @@ Create a new Supabase project and open its SQL Editor. Run the migration at
 to create the application tables, row-level security and Storage policies, private file buckets, and
 transactional functions.
 
-The migration configures the two existing approved administrator email addresses in
+The migration configures the approved administrator email addresses in
 `public.is_admin()`. Keep that function in sync with `lib/admin-emails.ts` if you change the allowlist.
+
+If the project is already set up, run this once in the Supabase SQL Editor to update the database
+allowlist and grant the role to the existing, confirmed Google account. The update only grants the
+role when that account has signed in through Google and its email is confirmed:
+
+```sql
+begin;
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+as $$
+  select auth.jwt() -> 'app_metadata' ->> 'role' = 'admin'
+    and lower(coalesce(auth.jwt() ->> 'email', '')) in (
+      'empiredigitalsworldwide@gmail.com',
+      'bigdrem35@gmail.com',
+      'bigdrem292@gmail.com'
+    );
+$$;
+
+create or replace function public.assign_admin_role_to_google_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if lower(coalesce(new.email, '')) in (
+    'empiredigitalsworldwide@gmail.com',
+    'bigdrem35@gmail.com',
+    'bigdrem292@gmail.com'
+  ) and new.raw_app_meta_data ->> 'provider' = 'google' and new.email_confirmed_at is not null then
+    new.raw_app_meta_data := coalesce(new.raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb;
+  end if;
+  return new;
+end;
+$$;
+
+update auth.users
+set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb
+where lower(coalesce(email, '')) = 'bigdrem292@gmail.com'
+  and raw_app_meta_data ->> 'provider' = 'google'
+  and email_confirmed_at is not null;
+
+commit;
+```
+
+Verify the account in the SQL Editor. Expect `provider = google`, `email_confirmed = true`,
+`role = admin`, and `allowlisted = true`. If the update above affected no row, sign in with that
+Google account first and rerun it. Then sign out and back in so Supabase issues a fresh token with the
+admin role.
+
+```sql
+select
+  id,
+  email,
+  email_confirmed_at is not null as email_confirmed,
+  raw_app_meta_data ->> 'provider' as provider,
+  raw_app_meta_data ->> 'role' as role,
+  lower(email) in (
+    'empiredigitalsworldwide@gmail.com',
+    'bigdrem35@gmail.com',
+    'bigdrem292@gmail.com'
+  ) as allowlisted
+from auth.users
+where lower(coalesce(email, '')) = 'bigdrem292@gmail.com';
+```
 
 ## 2. Configure authentication
 

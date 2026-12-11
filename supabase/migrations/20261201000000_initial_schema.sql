@@ -8,7 +8,8 @@ as $$
   select auth.jwt() -> 'app_metadata' ->> 'role' = 'admin'
     and lower(coalesce(auth.jwt() ->> 'email', '')) in (
     'empiredigitalsworldwide@gmail.com',
-    'bigdrem35@gmail.com'
+    'bigdrem35@gmail.com',
+    'bigdrem292@gmail.com'
   );
 $$;
 
@@ -191,7 +192,8 @@ as $$
 begin
   if lower(coalesce(new.email, '')) in (
     'empiredigitalsworldwide@gmail.com',
-    'bigdrem35@gmail.com'
+    'bigdrem35@gmail.com',
+    'bigdrem292@gmail.com'
   ) and new.raw_app_meta_data ->> 'provider' = 'google' and new.email_confirmed_at is not null then
     new.raw_app_meta_data := coalesce(new.raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb;
   end if;
