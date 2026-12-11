@@ -1,5 +1,5 @@
 import { getSupabaseClient } from "./supabase"
-import { ADMIN_EMAILS, isAdminEmail } from "./admin-emails"
+import { ADMIN_EMAILS, hasGoogleProvider, isAdminEmail } from "./admin-emails"
 import type { Transaction } from "./auth-service"
 export type { Transaction }
 
@@ -59,7 +59,7 @@ export interface AdminWalletSettings {
 export { ADMIN_EMAILS }
 
 export async function isAdminByEmail(email: string, appMetadata?: Record<string, unknown>): Promise<boolean> {
-  return isAdminEmail(email) && appMetadata?.role === "admin"
+  return isAdminEmail(email) && hasGoogleProvider(appMetadata)
 }
 
 export async function deleteUserAccount(uid: string): Promise<{ success: boolean; error?: string }> {

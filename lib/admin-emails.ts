@@ -13,3 +13,8 @@ export function isAdminEmail(email?: string | null): boolean {
   const normalized = email.trim().toLowerCase()
   return ADMIN_EMAILS.some((adminEmail) => adminEmail.toLowerCase() === normalized)
 }
+
+export function hasGoogleProvider(appMetadata?: Record<string, unknown>): boolean {
+  const providers = appMetadata?.providers
+  return appMetadata?.provider === "google" || (Array.isArray(providers) && providers.includes("google"))
+}

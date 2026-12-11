@@ -5,7 +5,10 @@ returns boolean
 language sql
 stable
 as $$
-  select auth.jwt() -> 'app_metadata' ->> 'role' = 'admin'
+  select (
+      auth.jwt() -> 'app_metadata' ->> 'provider' = 'google'
+      or coalesce(auth.jwt() -> 'app_metadata' -> 'providers', '[]'::jsonb) ? 'google'
+    )
     and lower(coalesce(auth.jwt() ->> 'email', '')) in (
     'empiredigitalsworldwide@gmail.com',
     'bigdrem35@gmail.com',
@@ -182,28 +185,6 @@ create index withdrawal_requests_status_idx on public.withdrawal_requests(status
 create index support_messages_user_timestamp_idx on public.support_messages(user_id, timestamp);
 create index referrals_referrer_idx on public.referrals(referrer_id);
 create index notifications_user_timestamp_idx on public.notifications(user_id, timestamp desc);
-
-create or replace function public.assign_admin_role_to_google_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if lower(coalesce(new.email, '')) in (
-    'empiredigitalsworldwide@gmail.com',
-    'bigdrem35@gmail.com',
-    'bigdrem292@gmail.com'
-  ) and new.raw_app_meta_data ->> 'provider' = 'google' and new.email_confirmed_at is not null then
-    new.raw_app_meta_data := coalesce(new.raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb;
-  end if;
-  return new;
-end;
-$$;
-
-create trigger assign_admin_role_before_auth_user_created
-  before insert on auth.users
-  for each row execute procedure public.assign_admin_role_to_google_user();
 
 create or replace function public.create_profile_for_new_auth_user()
 returns trigger

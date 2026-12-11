@@ -1,6 +1,6 @@
 import "server-only"
 import { createClient, type SupabaseClient } from "@supabase/supabase-js"
-import { isAdminEmail } from "./admin-emails"
+import { hasGoogleProvider, isAdminEmail } from "./admin-emails"
 
 export class SupabaseAdminNotConfiguredError extends Error {
   constructor() {
@@ -33,7 +33,7 @@ export async function verifyAdminRequest(request: Request) {
   if (
     !data.user.email ||
     !data.user.email_confirmed_at ||
-    data.user.app_metadata?.role !== "admin" ||
+    !hasGoogleProvider(data.user.app_metadata) ||
     !isAdminEmail(data.user.email)
   ) {
     return { error: "You are not authorised to perform this action.", status: 403 as const }

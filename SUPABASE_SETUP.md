@@ -8,11 +8,12 @@ to create the application tables, row-level security and Storage policies, priva
 transactional functions.
 
 The migration configures the approved administrator email addresses in
-`public.is_admin()`. Keep that function in sync with `lib/admin-emails.ts` if you change the allowlist.
+`public.is_admin()`. Admin access requires an allowlisted email and a Google identity in the
+Supabase auth metadata. Keep the SQL function in sync with `lib/admin-emails.ts` if you change the
+allowlist.
 
 If the project is already set up, run this once in the Supabase SQL Editor to update the database
-allowlist and grant the role to the existing, confirmed Google account. The update only grants the
-role when that account has signed in through Google and its email is confirmed:
+allowlist and provider-based admin check:
 
 ```sql
 begin;
@@ -22,7 +23,10 @@ returns boolean
 language sql
 stable
 as $$
-  select auth.jwt() -> 'app_metadata' ->> 'role' = 'admin'
+  select (
+      auth.jwt() -> 'app_metadata' ->> 'provider' = 'google'
+      or coalesce(auth.jwt() -> 'app_metadata' -> 'providers', '[]'::jsonb) ? 'google'
+    )
     and lower(coalesce(auth.jwt() ->> 'email', '')) in (
       'empiredigitalsworldwide@gmail.com',
       'bigdrem35@gmail.com',
@@ -30,45 +34,25 @@ as $$
     );
 $$;
 
-create or replace function public.assign_admin_role_to_google_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if lower(coalesce(new.email, '')) in (
-    'empiredigitalsworldwide@gmail.com',
-    'bigdrem35@gmail.com',
-    'bigdrem292@gmail.com'
-  ) and new.raw_app_meta_data ->> 'provider' = 'google' and new.email_confirmed_at is not null then
-    new.raw_app_meta_data := coalesce(new.raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb;
-  end if;
-  return new;
-end;
-$$;
-
-update auth.users
-set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb
-where lower(coalesce(email, '')) = 'bigdrem292@gmail.com'
-  and raw_app_meta_data ->> 'provider' = 'google'
-  and email_confirmed_at is not null;
+drop trigger if exists assign_admin_role_before_auth_user_created on auth.users;
+drop function if exists public.assign_admin_role_to_google_user();
 
 commit;
 ```
 
-Verify the account in the SQL Editor. Expect `provider = google`, `email_confirmed = true`,
-`role = admin`, and `allowlisted = true`. If the update above affected no row, sign in with that
-Google account first and rerun it. Then sign out and back in so Supabase issues a fresh token with the
-admin role.
+Verify the account in the SQL Editor. Expect `google_provider = true` and `allowlisted = true`.
+Sign in to the app with that Google account after applying the SQL changes.
 
 ```sql
 select
   id,
   email,
-  email_confirmed_at is not null as email_confirmed,
   raw_app_meta_data ->> 'provider' as provider,
-  raw_app_meta_data ->> 'role' as role,
+  coalesce(raw_app_meta_data -> 'providers', '[]'::jsonb) as providers,
+  (
+    raw_app_meta_data ->> 'provider' = 'google'
+    or coalesce(raw_app_meta_data -> 'providers', '[]'::jsonb) ? 'google'
+  ) as google_provider,
   lower(email) in (
     'empiredigitalsworldwide@gmail.com',
     'bigdrem35@gmail.com',
