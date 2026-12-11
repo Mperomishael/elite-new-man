@@ -21,7 +21,53 @@ export function UsersManagement() {
   const [isDeleting, setIsDeleting] = useState(false)
 
   useEffect(() => {
-    loadUsers()
+    const supabase = getSupabaseClient()
+    let active = true
+    const loadUsers = async () => {
+      try {
+        setError(null)
+        const { data, error } = await supabase.from("profiles").select("*").order("created_at", { ascending: false })
+        if (error) throw error
+        if (!active) return
+        const usersData = data.map((row) => ({
+          uid: row.id,
+          firstName: row.first_name,
+          lastName: row.last_name,
+          username: row.username,
+          email: row.email,
+          phone: row.phone,
+          currency: row.currency,
+          country: row.country,
+          address: row.address || "",
+          balance: Number(row.balance),
+          profitBalance: Number(row.profit_balance),
+          kycDocuments: row.kyc_documents || [],
+          kycStatus: row.kyc_status,
+          createdAt: row.created_at,
+          displayName: row.display_name,
+          onboardingCompleted: row.onboarding_completed,
+        })) as UserProfile[]
+        setUsers(usersData)
+      } catch (err: any) {
+        if (active) {
+          console.error("[v0] Load users error:", err)
+          setError(err.message || "Failed to load users")
+        }
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+
+    void loadUsers()
+    const channel = supabase.channel("admin-users").on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "profiles" },
+      () => { void loadUsers() },
+    ).subscribe()
+    return () => {
+      active = false
+      void supabase.removeChannel(channel)
+    }
   }, [])
 
   const openDelete = (user: UserProfile) => {
@@ -47,38 +93,6 @@ export function UsersManagement() {
       setDeleteTarget(null)
     }
     setIsDeleting(false)
-  }
-
-  const loadUsers = async () => {
-    try {
-      setError(null)
-      const { data, error } = await getSupabaseClient().from("profiles").select("*").order("created_at", { ascending: false })
-      if (error) throw error
-      const usersData = data.map((row) => ({
-        uid: row.id,
-        firstName: row.first_name,
-        lastName: row.last_name,
-        username: row.username,
-        email: row.email,
-        phone: row.phone,
-        currency: row.currency,
-        country: row.country,
-        address: row.address || "",
-        balance: Number(row.balance),
-        profitBalance: Number(row.profit_balance),
-        kycDocuments: row.kyc_documents || [],
-        kycStatus: row.kyc_status,
-        createdAt: row.created_at,
-        displayName: row.display_name,
-        onboardingCompleted: row.onboarding_completed,
-      })) as UserProfile[]
-      setUsers(usersData)
-    } catch (err: any) {
-      console.error("[v0] Load users error:", err)
-      setError(err.message || "Failed to load users")
-    } finally {
-      setLoading(false)
-    }
   }
 
   const handleEditUser = (user: UserProfile) => {

@@ -134,20 +134,29 @@ export async function updateAdminWalletSettings(
   }
 }
 
-export function listenToBankDetails(callback: (details: BankDetails | null) => void) {
+export function listenToAdminWalletSettings(callback: (settings: AdminWalletSettings | null) => void) {
   const supabase = getSupabaseClient()
+  let active = true
   const load = async () => {
     const settings = await getAdminWalletSettings()
-    callback(settings?.bankDetails || null)
+    if (active) callback(settings)
   }
-  const channel = supabase.channel("wallet-settings").on(
+  void load().catch((error) => console.error("[settings] Initial load failed:", error))
+  const channel = supabase.channel("admin-wallet-settings").on(
     "postgres_changes",
     { event: "*", schema: "public", table: "wallet_settings", filter: "id=eq.1" },
     () => { void load().catch((error) => console.error("[settings] Realtime refresh failed:", error)) },
   ).subscribe((status) => {
     if (status === "SUBSCRIBED") void load().catch((error) => console.error("[settings] Initial load failed:", error))
   })
-  return () => { void supabase.removeChannel(channel) }
+  return () => {
+    active = false
+    void supabase.removeChannel(channel)
+  }
+}
+
+export function listenToBankDetails(callback: (details: BankDetails | null) => void) {
+  return listenToAdminWalletSettings((settings) => callback(settings?.bankDetails || null))
 }
 
 export async function createWithdrawalRequest(

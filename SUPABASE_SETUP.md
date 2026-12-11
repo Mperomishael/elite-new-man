@@ -97,4 +97,7 @@ admins can review documents and deposit proofs using temporary signed URLs.
 
 After redeploying, test email signup/confirmation, password reset, Google admin sign-in, a test KYC
 upload, and the admin dashboard. Supabase Realtime is enabled for the tables used by live views in
-the migration.
+the migration. Approved admins share the same Supabase data; saved changes to users, wallet settings,
+transactions, onboarding, deposits, withdrawals, KYC, and support messages should refresh across
+their open admin panels. All admin deployments must use the same Supabase project, and the project
+must have those tables in the `supabase_realtime` publication.

@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react"
 import {
-  getAdminWalletSettings,
+  listenToAdminWalletSettings,
   updateAdminWalletSettings,
   type AdminWalletSettings,
   type BankDetails,
@@ -12,6 +12,16 @@ import { countriesWith } from "@/lib/countries"
 
 interface WalletSettingsProps {
   adminId: string
+}
+
+const EMPTY_BANK_DETAILS: BankDetails = {
+  bankName: "",
+  accountHolderName: "",
+  accountNumber: "",
+  routingNumber: "",
+  swiftCode: "",
+  iban: "",
+  country: "United States",
 }
 
 export function WalletSettings({ adminId }: WalletSettingsProps) {
@@ -29,34 +39,21 @@ export function WalletSettings({ adminId }: WalletSettingsProps) {
     lastUpdated: "",
     updatedBy: "",
   })
-  const [bankDetails, setBankDetails] = useState<BankDetails>({
-    bankName: "",
-    accountHolderName: "",
-    accountNumber: "",
-    routingNumber: "",
-    swiftCode: "",
-    iban: "",
-    country: "United States",
-  })
+  const [bankDetails, setBankDetails] = useState<BankDetails>(EMPTY_BANK_DETAILS)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState("")
   const [activeTab, setActiveTab] = useState<"crypto" | "bank" | "support">("crypto")
 
   useEffect(() => {
-    loadSettings()
-  }, [])
-
-  const loadSettings = async () => {
-    const data = await getAdminWalletSettings()
-    if (data) {
-      setSettings(data)
-      if (data.bankDetails) {
-        setBankDetails(data.bankDetails)
+    return listenToAdminWalletSettings((data) => {
+      if (data) {
+        setSettings(data)
+        setBankDetails(data.bankDetails || EMPTY_BANK_DETAILS)
       }
-    }
-    setLoading(false)
-  }
+      setLoading(false)
+    })
+  }, [])
 
   const handleSave = async () => {
     setSaving(true)

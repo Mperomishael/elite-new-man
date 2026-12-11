@@ -19,35 +19,48 @@ export function TransactionsManagement() {
   const [filter, setFilter] = useState<"all" | "deposit" | "withdraw" | "buy" | "sell">("all")
 
   useEffect(() => {
-    loadTransactions()
-  }, [])
-
-  const loadTransactions = async () => {
-    try {
-      const supabase = getSupabaseClient()
-      const [{ data: transactions, error: transactionsError }, { data: profiles, error: profilesError }] = await Promise.all([
-        supabase.from("transactions").select("*").order("timestamp", { ascending: false }),
-        supabase.from("profiles").select("id, username"),
-      ])
-      if (transactionsError) throw transactionsError
-      if (profilesError) throw profilesError
-      const usernames = new Map(profiles.map((profile) => [profile.id, profile.username]))
-      const allTransactions = transactions.map((row) => ({
-        id: row.id,
-        userId: row.user_id,
-        username: usernames.get(row.user_id) || "Unknown",
-        type: row.type,
-        amount: Number(row.amount),
-        status: row.status,
-        timestamp: row.timestamp,
-      }))
-      setTransactions(allTransactions)
-    } catch (error) {
-      console.error("[v0] Load transactions error:", error)
-    } finally {
-      setLoading(false)
+    const supabase = getSupabaseClient()
+    let active = true
+    const loadTransactions = async () => {
+      try {
+        const [{ data: transactions, error: transactionsError }, { data: profiles, error: profilesError }] = await Promise.all([
+          supabase.from("transactions").select("*").order("timestamp", { ascending: false }),
+          supabase.from("profiles").select("id, username"),
+        ])
+        if (transactionsError) throw transactionsError
+        if (profilesError) throw profilesError
+        if (!active) return
+        const usernames = new Map(profiles.map((profile) => [profile.id, profile.username]))
+        const allTransactions = transactions.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          username: usernames.get(row.user_id) || "Unknown",
+          type: row.type,
+          amount: Number(row.amount),
+          status: row.status,
+          timestamp: row.timestamp,
+        }))
+        setTransactions(allTransactions)
+      } catch (error) {
+        console.error("[v0] Load transactions error:", error)
+      } finally {
+        if (active) setLoading(false)
+      }
     }
-  }
+
+    void loadTransactions()
+    const channel = supabase.channel("admin-transactions")
+    for (const table of ["transactions", "profiles"]) {
+      channel.on("postgres_changes", { event: "*", schema: "public", table }, () => {
+        void loadTransactions()
+      })
+    }
+    channel.subscribe()
+    return () => {
+      active = false
+      void supabase.removeChannel(channel)
+    }
+  }, [])
 
   const filteredTransactions = filter === "all" ? transactions : transactions.filter((t) => t.type === filter)
 

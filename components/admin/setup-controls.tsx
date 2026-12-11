@@ -17,15 +17,27 @@ export function SetupControls({ adminId }: { adminId: string }) {
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null)
 
   useEffect(() => {
-    loadSetupStats()
+    const supabase = getSupabaseClient()
+    let active = true
+    const refresh = () => { void loadSetupStats(() => active) }
+    refresh()
+    const channel = supabase.channel("admin-setup-profiles").on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "profiles" },
+      refresh,
+    ).subscribe()
+    return () => {
+      active = false
+      void supabase.removeChannel(channel)
+    }
   }, [])
 
-  const loadSetupStats = async () => {
+  const loadSetupStats = async (isActive: () => boolean) => {
     try {
-      setLoading(true)
       // Get all users
       const { data, error } = await getSupabaseClient().from("profiles").select("*")
       if (error) throw error
+      if (!isActive()) return
       const allUsers = data.map((row) => ({
         id: row.id,
         uid: row.id,
@@ -57,10 +69,12 @@ export function SetupControls({ adminId }: { adminId: string }) {
 
       setPendingUsers(allUsers.filter((u) => !u.onboardingCompleted))
     } catch (error: any) {
-      console.error("[v0] Error loading setup stats:", error)
-      setMessage({ type: "error", text: "Failed to load setup statistics" })
+      if (isActive()) {
+        console.error("[v0] Error loading setup stats:", error)
+        setMessage({ type: "error", text: "Failed to load setup statistics" })
+      }
     } finally {
-      setLoading(false)
+      if (isActive()) setLoading(false)
     }
   }
 
